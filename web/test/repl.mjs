@@ -107,3 +107,33 @@ test('progress streams before the final EOF; USB loss is surfaced without an int
   assert.equal(port.writes.filter(s => s.includes('\x03')).length, 2);
   await repl.close();
 });
+
+test('failed Ctrl-B still releases both stream locks and closes the port', async () => {
+  const {port, repl} = await connect();
+  const fail = Error('cannot write after unplug');
+  repl.writer.write = async () => { throw fail; };
+  await assert.rejects(repl.close(), fail);
+  assert.equal(port.readable.locked, false);
+  assert.equal(port.writable.locked, false);
+  assert.ok(port.closed);
+});
+
+test('open releases a reader if the writable stream is unavailable', async () => {
+  const port = new FakePort();
+  port.writable = null;
+  await assert.rejects(new RawRepl(port).open());
+  assert.equal(port.readable.locked, false);
+  assert.ok(port.closed);
+});
+
+test('Light off during command upload sends newline only after Ctrl-D', async () => {
+  const {port, repl} = await connect();
+  const code = 'x'.repeat(600);
+  const running = repl.exec(code);
+  await repl.poke();
+  await running;
+  assert.equal(port.commands[0], code);
+  const eof = port.writes.indexOf('\x04');
+  assert.equal(port.writes.indexOf('\n'), eof + 1);
+  await repl.close();
+});

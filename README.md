@@ -283,7 +283,8 @@ listing a family and cable does not guarantee an available or compatible patched
    ```
    mpremote exec "import flasher; flasher.flash('fw.bin')"
    ```
-   Brightway ends with `verify OK`, `firmware update completed` and the new version.
+   Brightway reports `verify OK` and `firmware update completed` after verification and
+   activation. If the new version cannot be read, it shows a warning to check the connection again.
    LEQI ends with `LEQI firmware update completed`; it has no separate verify command.
 
 Pins can be changed at the top of `esp32/bwflash.py` (`TX_PIN`, `RX_PIN`, `KEEP_PIN`). The ESP32
@@ -334,7 +335,8 @@ container processing from the desktop utility is not included.
 
 With the wrong mapping the ESC never answers. The flasher shows empty responses to `53 2A 7D AC`
 ([bw-flasher #32](https://github.com/scooterteam/bw-flasher/issues/32) shows the same symptom).
-So probe the wires first, using an ESP32 with MicroPython and `probe.py` copied to it:
+So probe the wires first, using an ESP32 with MicroPython and `probe.py`, `bwflash.py`
+and `telemetry.py` copied to it:
 
 1. **Verify ground with a multimeter before connecting anything.** Do not guess from colours
    or a probe reading. Then connect ESP32 GND to that verified ground.

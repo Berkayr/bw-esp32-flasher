@@ -73,7 +73,12 @@ el('connect').onclick = () => job('Connecting to ESP32', async () => {
   el('wifi').textContent = `Phone Wi-Fi: ${wifi.ssid} · Password: ${wifi.password}. After USB disconnect, reset the ESP32 to enable Wi-Fi.`;
 });
 el('disconnect').onclick = () => job('Disconnecting USB', async () => {
-  await repl.close(); repl = null; info = image = null; data = {}; clearReview(); renderData();
+  try { await repl.close(); }
+  finally {
+    if (repl.closed) {
+      repl = null; info = image = null; data = {}; clearReview(); renderData();
+    }
+  }
 });
 el('check').onclick = () => job('Checking controller', async () => {
   info = null; clearReview();

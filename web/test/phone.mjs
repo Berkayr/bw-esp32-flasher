@@ -214,3 +214,69 @@ test('device identifiers appear only with Show private serial numbers enabled', 
   await ui.advance(1200);
   assert.match(ui.el('device').textContent, /No successful controller read/);
 });
+
+test('changing the selected file revokes the old flash approval until the new upload validates', async () => {
+  let snapshot = board, reviews = 0;
+  const ui = page(async (url, options) => {
+    if (url === '/api/review') {
+      const review = String(++reviews);
+      assert.equal(JSON.parse(options.body).image, snapshot.image.id);
+      snapshot = {...snapshot, confirmation: review};
+      return response({review});
+    }
+    if (url === '/api/upload') return response({image: 'new-image'});
+    return response(snapshot);
+  });
+  await flush();
+  ui.el('review').onclick();
+  await flush();
+  await ui.advance(300);
+  ui.el('agree').checked = true;
+  ui.el('agree').onchange();
+  assert.equal(ui.el('flash').disabled, false);
+  ui.el('file').files = [{name: 'new.bin', size: 8192}];
+  ui.el('file').onchange();
+  assert.equal(ui.el('confirmBox').hidden, true);
+  assert.equal(ui.el('flash').disabled, true);
+  await ui.el('flash').onclick();
+  await ui.advance(900);
+  assert.equal(ui.el('review').disabled, true);
+
+  ui.el('upload').onclick();
+  await flush();
+  await ui.advance(1200);
+  assert.equal(ui.el('review').disabled, true);
+  snapshot = {...board, image: {...board.image, id: 'other-upload'}};
+  await ui.advance(1200);
+  assert.equal(ui.el('review').disabled, true);
+  snapshot = {...board, image: {...board.image, id: 'new-image'}};
+  await ui.advance(1200);
+  assert.equal(ui.el('review').disabled, false);
+  ui.el('review').onclick();
+  await flush();
+  await ui.advance(300);
+  assert.match(ui.el('reviewText').textContent, /new\.bin/);
+  assert.equal(ui.requests.filter(req => req.url === '/api/flash').length, 0);
+});
+
+test('lost check reply times out and releases the phone controls', async () => {
+  const ui = page(async (url, {signal}) =>
+    url === '/api/info' ? stalled(signal) : response(board));
+  await flush();
+  ui.el('check').onclick();
+  assert.equal(ui.el('check').disabled, true);
+  await ui.advance(15000);
+  assert.equal(ui.el('check').disabled, false);
+  assert.match(ui.el('error').textContent, /reply timed out/i);
+});
+
+test('review stays disabled after switching to a family that has not been checked', async () => {
+  const ui = page(async () => response(board));
+  await flush();
+  assert.equal(ui.el('review').disabled, false);
+  ui.el('family').value = 'LEQI';
+  ui.el('family').onchange();
+  assert.equal(ui.el('review').disabled, true);
+  await ui.advance(1200);
+  assert.equal(ui.el('review').disabled, true);
+});

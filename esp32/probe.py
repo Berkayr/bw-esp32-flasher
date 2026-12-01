@@ -11,6 +11,7 @@ import time
 from machine import Pin, UART
 
 import bwflash
+import telemetry
 
 
 def _level(pin, pull, n=200):
@@ -46,7 +47,8 @@ def _frames(pin, ms=600):
     finally:
         u.deinit()
         Pin(tx, Pin.IN)
-    return data.count(b'\x61\x30') + data.count(b'\x61\x31'), data[:16]
+    frames = telemetry.FrameSplitter().feed(data, final=True)
+    return sum(1 for frame in frames if frame[0] == 0x61 and frame[1] in (0x30, 0x31)), data[:16]
 
 
 def classify(pin):

@@ -255,11 +255,12 @@ class Link:
             self.log('TX', binascii.hexlify(data, ' '))
         self.u.write(data)
 
-    def read_until(self, n, end=None, timeout_ms=READ_TIMEOUT_MS):
+    def read_until(self, n, end=None, timeout_ms=READ_TIMEOUT_MS, prefix=None):
         """Read until `end` or timeout and keep the last n bytes.
 
         end=None reads the whole window: bw-flasher passes '\\r' as str to pyserial,
         which never matches bytes, so its text replies always wait the full timeout.
+        With a prefix, match only a complete n-byte frame.
         """
         buf = b''
         t0 = time.ticks_ms()
@@ -267,7 +268,8 @@ class Link:
             if self.u.any():
                 buf = (buf + (self.u.read(1) or b''))[-n:]
                 if end is not None and buf.endswith(end):
-                    break
+                    if prefix is None or (len(buf) == n and buf.startswith(prefix)):
+                        break
         buf = buf[-n:]
         if self.debug:
             self.log('RX', binascii.hexlify(buf, ' '))
@@ -293,8 +295,8 @@ class Flasher:
     def _get_uid(self):
         cmd = b'\x53\x2A\x7D\xAC'
         self.k.send(cmd)
-        # shortcut: upstream delimiter excludes UIDs containing 0x9B; changing it needs protocol review.
-        r = self.k.read_until(21, b'\x9B')
+        # UID and metadata are binary and may themselves contain the end byte.
+        r = self.k.read_until(21, b'\x9B', prefix=b'\x64\x2A\x10')
         if (len(r) == 21 and r[:3] == b'\x64\x2A\x10' and
                 r[-1:] == b'\x9B'):
             self.uid = r[3:19]
@@ -409,7 +411,12 @@ class Flasher:
         self.k.log('verify OK')
         self._retry(lambda: self._cmd_ok(b'down dfu_active\r'), 'activate/dfu_active')
         self.k.log('firmware update completed')
-        self._retry(self._get_ver, 'version/get_ver')
+        try:
+            self._retry(self._get_ver, 'version/get_ver')
+        except (FlashError, OSError):
+            warning = 'The new firmware version could not be read after activation. Check the connection again.'
+            self.k.log('Warning:', warning)
+            return warning
         self.k.log('MCU version now:', self.version)
 
 
@@ -429,6 +436,7 @@ def info(debug=False, log=print):
 
 
 def flash(path, debug=False, progress=None, log=print):
+    """Flash and return an optional warning if the final version read fails."""
     fw = Firmware(path)
     log('firmware', path, fw.size, 'bytes,', fw.total_packets, 'packets')
     if fw.model_id:
@@ -438,7 +446,8 @@ def flash(path, debug=False, progress=None, log=print):
         f = Flasher(Link(uart, log=log, debug=debug), fw,
                     progress if progress is not None else _progress)
         t0 = time.time()
-        f.flash()
+        warning = f.flash()
         log('done in %d s' % (time.time() - t0))
+        return warning
     finally:
         uart.deinit()

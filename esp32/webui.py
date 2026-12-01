@@ -178,14 +178,14 @@ class Jobs:
             gc.collect()
             self.release()
 
-    def validate(self):
+    def validate(self, image_id):
         try:
             family = flasher.detect_firmware_type(TEMP_PATH)
             module = self.module(family)
             fw = module.Firmware(TEMP_PATH)
             image = dict(family=family, size=os.stat(TEMP_PATH)[6],
                          model_id=getattr(fw, 'model_id', None),
-                         id=binascii.hexlify(os.urandom(8)).decode())
+                         id=image_id)
             os.rename(TEMP_PATH, IMAGE_PATH)
             self.update(image=image)
             return 'Image preflight passed. Check the model before flashing.'
@@ -263,11 +263,12 @@ class Jobs:
                 warning = self.snapshot()['battery_warning']
                 if warning and battery_override is not True:
                     raise bwflash.FlashError(warning + '. Review flash and check the override box.')
-            self.module(family).flash(IMAGE_PATH, progress=self.progress)
+            warning = self.module(family).flash(IMAGE_PATH, progress=self.progress)
         finally:
             radio(True)
-        return ('Brightway: verify OK; firmware update completed.' if family == 'Brightway'
-                else 'LEQI firmware update completed (no separate verify command).')
+        result = ('Brightway: verify OK; firmware update completed.' if family == 'Brightway'
+                  else 'LEQI firmware update completed (no separate verify command).')
+        return result + (' ' + warning if warning else '')
 
     def probe(self, pins):
         import probe
@@ -324,10 +325,11 @@ class WebUI:
         owned = True
         try:
             self.jobs.update(image=None, confirmation=None)
+            image_id = binascii.hexlify(os.urandom(8)).decode()
             await asyncio.wait_for(stream_upload(reader, length), 180)
             owned = False
-            self.jobs.start_owned(self.jobs.validate)
-            return 202, {'accepted': True}
+            self.jobs.start_owned(self.jobs.validate, (image_id,))
+            return 202, {'accepted': True, 'image': image_id}
         except Exception as exc:
             self.jobs.update(error=str(exc) or 'Upload timed out; send it again')
             raise

@@ -269,7 +269,7 @@ class Replies:
     def send(self, data):
         self.sent.append(data)
 
-    def read_until(self, *args):
+    def read_until(self, *args, **kwargs):
         return next(self.replies)
 
 
@@ -450,3 +450,55 @@ def test_probe_releases_uart_on_failure(monkeypatch):
     with pytest.raises(OSError, match='UART failed'):
         module['_frames'](16)
     assert calls == ['deinit', (5, 0)]
+
+
+@pytest.mark.parametrize('uid', [b'x\x9b' + b'x' * 14,
+    b'x' * 15 + bytes([(0x9b - sum(b'\x64\x2a\x10') - 15 * 120) & 255])])
+def test_uid_uart_reads_through_embedded_end_byte(tmp_path, uid):
+    class Esc(FakeEsc):
+        def write(self, data):
+            self.rx += b'noise\x9b' + uid_reply(uid)
+
+    f = bwflash.Flasher(bwflash.Link(Esc(synthetic_firmware(tmp_path))))
+    assert f._get_uid() and f.uid == uid
+
+
+def test_missing_version_after_activation_returns_warning(tmp_path, monkeypatch):
+    class Esc(FakeEsc):
+        def write(self, data):
+            if data != b'down get_ver\r' or not self.active:
+                super().write(data)
+
+    path = synthetic_firmware(tmp_path)
+    esc = Esc(path)
+    esc.deinit = lambda: None
+    monkeypatch.setattr(bwflash, 'open_uart', lambda: esc)
+    monkeypatch.setattr(bwflash, 'MAX_STATE_TRIES', 3)
+    logs = []
+    warning = bwflash.flash(path, log=lambda *args: logs.append(args))
+    assert esc.active and esc.crc_ok
+    assert 'version' in warning.lower()
+    assert ('Warning:', warning) in logs
+    assert not any(line[0] == 'MCU version now:' for line in logs)
+
+
+def test_probe_counts_only_valid_status_frames(monkeypatch):
+    import runpy
+    status = bytes.fromhex('6131099356c97b80031100005c9e')
+    stream = status[:-2] + b'\x00\x9e' + b'\x61\x30\x40' + status
+    pin = lambda *args: None
+    pin.IN = 0
+
+    class ProbeUART:
+        def __init__(self, *args, **kwargs):
+            self.replies = iter([b'', stream])
+        def read(self):
+            return next(self.replies)
+        def deinit(self):
+            pass
+
+    monkeypatch.setitem(sys.modules, 'machine', types.SimpleNamespace(
+        Pin=pin, UART=ProbeUART, mem32={0x3FF4904C: 0}))
+    monkeypatch.setattr(time, 'sleep_ms', lambda ms: None, raising=False)
+    module = runpy.run_path(os.path.join(ROOT, 'esp32', 'probe.py'))
+    assert module['_frames'](16) == (1, stream[:16])

@@ -207,3 +207,9 @@ def test_light_short_write_closes(clock, monkeypatch):
     with pytest.raises(bwflash.FlashError, match='short UART write'):
         telemetry.light_test()
     assert uart.closed
+
+
+def test_read_status_recovers_complete_frame_at_end_of_window(clock, monkeypatch):
+    uart = UART(b'\x61\x31\x40' + BATTERY)
+    monkeypatch.setattr(bwflash, 'open_uart', lambda: uart)
+    assert telemetry.read_status(100)['battery_percent'] == 86

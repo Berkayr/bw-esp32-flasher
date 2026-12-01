@@ -21,7 +21,7 @@ class FrameSplitter:
     def __init__(self):
         self.buffer = b''
 
-    def feed(self, data):
+    def feed(self, data, final=False):
         # Linear scan: the ESP32 also serves the web UI, so per-byte rescans starved this loop.
         buf = self.buffer + bytes(data)
         i = 0
@@ -31,14 +31,17 @@ class FrameSplitter:
                 continue
             end = i + buf[i + 2] + 5
             if end > len(buf):
-                break
+                if not final:
+                    break
+                i += 1
+                continue
             frame = buf[i:end]
             if valid_frame(frame):
                 i = end
                 yield frame
             else:
                 i += 1  # a dropped byte can corrupt LEN; resync one byte later
-        self.buffer = buf[i:][-(MAX_PAYLOAD + 5):]
+        self.buffer = b'' if final else buf[i:][-(MAX_PAYLOAD + 5):]
 
 
 def decode_status(frame):
@@ -97,6 +100,9 @@ def _frames(uart, splitter, ms):
                 yield frame
         else:
             time.sleep(.005)
+    # An incomplete frame may hide a complete one behind a corrupted length.
+    for frame in splitter.feed(b'', final=True):
+        yield frame
 
 
 def read_status(ms=300):

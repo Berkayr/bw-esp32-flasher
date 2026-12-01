@@ -85,8 +85,9 @@ if family == 'Brightway':
  if warning and ${override === true ? 'False' : 'True'}: raise ValueError(warning+'. Review flash and check the override box.')
 def progress(done,total):
  print('@@ '+json.dumps({'done':done,'total':total}))
-flasher.flash('fw.bin',progress=progress)
-` + emit("'Firmware update completed (Brightway: verify OK; LEQI: no separate verify command).'");
+warning=flasher.flash('fw.bin',progress=progress)
+result='Firmware update completed (Brightway: verify OK; LEQI: no separate verify command).'
+` + emit("result + (' ' + warning if warning else '')");
 }
 
 export function resultFrom(output) {

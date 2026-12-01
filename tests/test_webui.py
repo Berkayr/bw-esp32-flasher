@@ -176,11 +176,12 @@ def test_cancelled_upload_cleans_temp_and_lock(ui):
 def test_upload_preflight_atomic_rename(ui, tmp_path, family):
     path = synthetic_firmware(tmp_path) if family == 'Brightway' else synthetic_leqi(tmp_path, 0x1800)[0]
     data = Path(path).read_bytes()
-    status, _ = call(ui, '/api/upload', raw=data)
+    status, reply = call(ui, '/api/upload', raw=data)
     assert status == 202
     result = settled(ui.jobs)
     assert result['image']['family'] == family
     assert result['image']['size'] == len(data)
+    assert result['image']['id'] == reply['image']
     assert Path(webui.IMAGE_PATH).read_bytes() == data
     assert not Path(webui.TEMP_PATH).exists()
     assert result['error'] is None
@@ -746,3 +747,14 @@ def test_ap_setup_failure_does_not_leave_radio_active(ui, monkeypatch, failure):
     with pytest.raises(OSError):
         webui.start_ap()
     assert events == ([] if failure == 'credentials' else [True, False])
+
+
+def test_flash_status_keeps_success_and_version_warning(ui, monkeypatch):
+    warning = 'The new firmware version could not be read.'
+    monkeypatch.setattr(webui, 'RADIO_OFF_DELAY', 0)
+    monkeypatch.setattr(bwflash, 'flash', lambda *args, **kwargs: warning)
+    ui.jobs.update(image={'id': 'current', 'family': 'Brightway'}, info={'family': 'Brightway'})
+    assert call(ui, '/api/flash', review(ui))[0] == 202
+    state = settled(ui.jobs)
+    assert 'verify OK' in state['result'] and warning in state['result']
+    assert state['error'] is None

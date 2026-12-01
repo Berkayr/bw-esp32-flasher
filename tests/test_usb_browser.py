@@ -141,3 +141,12 @@ def test_usb_reads_wifi_credentials_without_starting_ap(programs, device, monkey
     exec(programs['wifi'], {})
     assert json.loads(capsys.readouterr().out.strip()[3:]) == credentials
     assert device[1] == [('radio', False)]
+
+
+def test_usb_flash_reports_success_with_version_warning(programs, device, monkeypatch, capsys):
+    _, _, crc = device
+    warning = 'The new firmware version could not be read.'
+    monkeypatch.setattr(sys.modules['flasher'], 'flash', lambda *args, **kwargs: warning)
+    exec(programs['normal'].replace('3340501009', str(crc)), {})
+    result = json.loads(capsys.readouterr().out.strip()[3:])
+    assert 'completed' in result and warning in result

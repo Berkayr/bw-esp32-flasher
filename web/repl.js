@@ -27,14 +27,18 @@ export class RawRepl {
     this.busy = false;
     this.raw = false;
     this.fault = null;
+    this.closed = true;
+    this.commandSent = false;
+    this.pokePending = false;
   }
 
   async open() {
     await this.port.open({baudRate: 115200});
-    this.reader = this.port.readable.getReader();
-    this.writer = this.port.writable.getWriter();
-    this.pump = this._pump();
+    this.closed = false;
     try {
+      this.reader = this.port.readable.getReader();
+      this.writer = this.port.writable.getWriter();
+      this.pump = this._pump();
       await this._send('\r\x03');
       await pause(100);
       await this._send('\x03');
@@ -44,7 +48,7 @@ export class RawRepl {
       await this._until('raw REPL; CTRL-B to exit\r\n>', Date.now() + 5000);
       this.raw = true;
     } catch (e) {
-      await this.close();
+      await this.close().catch(() => {});
       throw e;
     }
   }
@@ -101,12 +105,16 @@ export class RawRepl {
     if (!this.raw || this.fault) throw this.fault || Error('Connect the board first');
     this.busy = true;
     try { return await action(); }
-    finally { this.busy = false; }
+    finally {
+      this.commandSent = this.pokePending = false;
+      this.busy = false;
+    }
   }
 
   exec(code, options = {}) { return this._exclusive(() => this._exec(code, options)); }
 
   async _exec(code, {timeout = 10000, onLine = () => {}} = {}) {
+    this.commandSent = false;
     const deadline = Date.now() + timeout;
     const bytes = encode(code);
     // Match mpremote's pacing; ESP32's normal raw REPL has a small input buffer.
@@ -115,6 +123,11 @@ export class RawRepl {
       await pause(10);
     }
     await this._send('\x04');
+    this.commandSent = true;
+    if (this.pokePending) {
+      this.pokePending = false;
+      await this.poke();
+    }
     const ack = await this._until('OK', deadline);
     if (ack) { this.raw = false; throw Error('Unexpected raw REPL acknowledgement'); }
     let output = '', line = '';
@@ -161,17 +174,31 @@ export class RawRepl {
   // Wakes code that polls stdin (the light loop). A newline is harmless if it reaches an idle raw REPL.
   async poke() {
     if (!this.busy || !this.raw || this.fault) return;
+    if (!this.commandSent) {
+      // Stdin belongs to the source upload until Ctrl-D ends the command.
+      this.pokePending = true;
+      return;
+    }
     await this._send('\n');
   }
 
   async close() {
     if (this.busy) throw Error('Wait for the current operation before disconnecting');
-    if (this.raw && !this.fault) await this._send('\r\x02');
-    this.raw = false;
-    await this.reader?.cancel();
-    await this.pump;
-    this.reader?.releaseLock();
-    this.writer?.releaseLock();
-    await this.port.close();
+    if (this.closed) return;
+    try {
+      if (this.raw && !this.fault) await this._send('\r\x02');
+    } finally {
+      this.raw = false;
+      try {
+        await this.reader?.cancel();
+        await this.pump;
+      } finally {
+        this.reader?.releaseLock();
+        this.writer?.releaseLock();
+        this.reader = this.writer = null;
+        await this.port.close();
+        this.closed = true;
+      }
+    }
   }
 }

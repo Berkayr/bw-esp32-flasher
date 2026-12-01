@@ -48,19 +48,26 @@
 <script>
 'use strict';
 const el=id=>document.getElementById(id);
-const STATUS_TIMEOUT=10000, REVIEW_TIMEOUT=30000, FLASH_REPLY_TIMEOUT=10000;
+const STATUS_TIMEOUT=10000, REVIEW_TIMEOUT=30000, UPLOAD_REPLY_TIMEOUT=195000;
 let state=null, token='', online=false, localBusy=false, confirmation=null, reviewing=null;
-let requestError='', statusVersion=0;
+let requestError='', statusVersion=0, selectedUpload=null;
 function ready(){return online&&state&&!state.busy&&!localBusy&&!reviewing;}
 function clearConfirmation(){confirmation=null;el('confirmBox').hidden=true;el('agree').checked=false;el('batteryOverride').checked=false;el('flash').disabled=true;}
+function imageMatchesSelection(){return !selectedUpload||(!!selectedUpload.id&&selectedUpload.id===state?.image?.id);}
+function renderImage(){
+ const image=state?.image, name=selectedUpload?.file?.name;
+ el('image').textContent=!imageMatchesSelection()?'Upload and inspect the selected file.':
+  image?(name?name+' · ':'')+image.family+' · '+image.size+' bytes · Model ID: '+(image.model_id||'not available')+'. An ID does not prove compatibility.':
+  'No validated image. Upload a raw .bin (4 KiB to 512 KiB).';
+}
 function controls(){
  ['check','upload','probe','family','file','pins','refresh','light'].forEach(id=>el(id).disabled=!ready());
  el('light').disabled=!ready()||el('family').value!=='Brightway';
  el('lightOff').disabled=!(online&&state&&state.busy&&state.job==='light');
  el('refresh').disabled=!ready()||el('family').value!=='Brightway';
- const compatible=state&&state.image&&state.info&&state.image.family===state.info.family;
+ const compatible=state?.image?.family===el('family').value&&state?.info?.family===el('family').value&&imageMatchesSelection();
  el('review').disabled=!ready()||!compatible;
- el('flash').disabled=!ready()||!el('agree').checked||!confirmation||confirmation!==state.confirmation||(!el('overrideLabel').hidden&&!el('batteryOverride').checked);
+ el('flash').disabled=!ready()||!compatible||!el('agree').checked||!confirmation||confirmation!==state.confirmation||(!el('overrideLabel').hidden&&!el('batteryOverride').checked);
  el('cancel').hidden=!reviewing&&!confirmation;
 }
 function renderData(){
@@ -81,7 +88,7 @@ function render(s){
  el('network').textContent=s.busy?'Board busy: '+s.job+'. Keep power connected.':'Board connected · ready';
  if(s.pins){el('txPin').textContent='GPIO'+s.pins[0]+' (TX)';el('rxPin').textContent='GPIO'+s.pins[1]+' (RX)';el('keepPin').textContent=s.pins[2]===null?'Disabled':'GPIO'+s.pins[2]+' (high)';}
  el('device').textContent=s.info?'Last connection check\nFamily: '+s.info.family+'\nVersion: '+s.info.version+(s.info.region?'\nRegion: '+s.info.region:''):'No successful controller read. Choose the family and check connection.';
- el('image').textContent=s.image?s.image.family+' · '+s.image.size+' bytes · Model ID: '+(s.image.model_id||'not available')+'. An ID does not prove compatibility.':'No validated image. Upload a raw .bin (4 KiB to 512 KiB).';
+ renderImage();
  el('progress').max=s.total||1;el('progress').value=s.done;el('packets').textContent='Packet '+s.done+'/'+s.total+(s.busy&&s.job==='flash'&&s.total&&s.done===s.total?' · finalizing, keep power on':'');
  el('result').textContent=Array.isArray(s.result)?s.result.join('\n'):(s.result||'');el('error').textContent=s.error||requestError;
  if(confirmation&&(s.busy||s.confirmation!==confirmation))clearConfirmation();
@@ -116,22 +123,38 @@ async function post(path,data,raw=false,signal){
  return value;
 }
 async function send(path,data,raw=false){
- const controller=path==='flash'?new AbortController():null;
- const timer=controller&&setTimeout(()=>controller.abort(),FLASH_REPLY_TIMEOUT);
+ const controller=new AbortController();
+ const timer=setTimeout(()=>controller.abort(),raw?UPLOAD_REPLY_TIMEOUT:STATUS_TIMEOUT);
  const previous=state;
  localBusy=true;clearConfirmation();setRequestError('');controls();
  try{
-  await post(path,data,raw,controller?.signal);
+  const reply=await post(path,data,raw,controller.signal);
   if(state===previous){
    state.busy=true;if(path==='light')state.job='light';
    el('result').textContent='Accepted. Waiting for board status…';
   }
+  return reply;
  }catch(e){
-  setRequestError(controller&&!e.rejected?'Flash reply could not be confirmed. Check board status before reviewing again.':e.message);
+  setRequestError(path==='flash'&&!e.rejected?'Flash reply could not be confirmed. Check board status before reviewing again.':
+   controller.signal.aborted?'Board reply timed out. Check board status before retrying.':e.message);
  }finally{clearTimeout(timer);localBusy=false;controls();}
 }
 el('check').onclick=()=>send('info',{family:el('family').value});
-el('upload').onclick=()=>{const f=el('file').files[0];if(!f||!f.name.toLowerCase().endsWith('.bin')||f.size<4096||f.size>524288){el('error').textContent='Choose a raw .bin between 4 KiB and 512 KiB.';return;}send('upload',f,true);};
+el('file').onchange=()=>{
+ selectedUpload={file:el('file').files[0],id:null};
+ clearConfirmation();renderImage();controls();
+};
+el('upload').onclick=async()=>{
+ const file=el('file').files[0];
+ if(!file||!file.name.toLowerCase().endsWith('.bin')||file.size<4096||file.size>524288){
+  setRequestError('Choose a raw .bin between 4 KiB and 512 KiB.');return;
+ }
+ const upload={file,id:null};
+ selectedUpload=upload;renderImage();
+ const reply=await send('upload',file,true);
+ upload.id=reply?.image;
+ renderImage();controls();
+};
 el('review').onclick=async()=>{
  if(el('review').disabled)return;
  const image=state.image, controller=new AbortController();
@@ -154,7 +177,8 @@ el('review').onclick=async()=>{
     throw Error(snapshot.error||'Review no longer current. Review flash again.');
    }
    confirmation=review;
-   el('reviewText').textContent='Flash '+image.family+', '+image.size+' bytes, model '+(image.model_id||'unknown')+' to the connected controller?';
+   const filename=selectedUpload?.file?.name;
+   el('reviewText').textContent='Flash '+(filename?filename+' · ':'')+image.family+', '+image.size+' bytes, model '+(image.model_id||'unknown')+' to the connected controller?';
    const warning=snapshot.battery_warning;
    el('batteryWarning').textContent=warning||(image.family==='Brightway'?'Battery check passed.':'Battery check is not supported for LEQI.');
    el('overrideLabel').hidden=!warning;el('confirmBox').hidden=false;
