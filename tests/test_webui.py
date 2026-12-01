@@ -53,7 +53,7 @@ class Writer:
 
 
 def request(path='/api/status', body=b'', token=None, method=None, extra=b''):
-    method = method or ('POST' if path in ('/api/upload', '/api/info', '/api/flash', '/api/probe', '/api/data', '/api/battery', '/api/light', '/api/light_off') else 'GET')
+    method = method or ('POST' if path in ('/api/upload', '/api/info', '/api/review', '/api/flash', '/api/probe', '/api/data', '/api/battery', '/api/light', '/api/light_off') else 'GET')
     kind = 'application/octet-stream' if path == '/api/upload' else 'application/json'
     return (('%s %s HTTP/1.1\r\nHost: %s\r\nContent-Length: %d\r\nContent-Type: %s\r\n' %
              (method, path, webui.IP, len(body), kind)).encode() +
@@ -248,6 +248,89 @@ def test_flash_needs_current_confirmation_and_matching_info(ui):
     assert not ui.jobs.snapshot()['busy']
 
 
+def review(ui, image_id='current'):
+    status, reply = call(ui, '/api/review', {'image': image_id})
+    assert status == 202
+    state = settled(ui.jobs)
+    assert state['confirmation'] == reply['review']
+    return {'confirm': reply['review']}
+
+
+@pytest.mark.parametrize('fails', [False, True])
+def test_completed_flash_rejects_repeated_review_without_losing_result(ui, tmp_path, monkeypatch, fails):
+    running, finish = threading.Event(), threading.Event()
+    image = Path(synthetic_firmware(tmp_path)).read_bytes()
+    Path(webui.IMAGE_PATH).write_bytes(image)
+    controllers = []
+    monkeypatch.setattr(webui, 'RADIO_OFF_DELAY', 0)
+    ui.jobs.update(image={'id': 'current', 'family': 'Brightway'}, info={'family': 'Brightway'})
+
+    def open_uart():
+        esc = FakeEsc(webui.IMAGE_PATH)
+        esc.deinit = lambda: None
+        controllers.append(esc)
+        running.set()
+        assert finish.wait(3)
+        if fails:
+            raise OSError('fake UART open error')
+        return esc
+
+    monkeypatch.setattr(bwflash, 'open_uart', open_uart)
+    payload = review(ui)
+    assert payload['confirm'] != 'current'
+    try:
+        writer = call(ui, '/api/flash', payload, writer=Writer(broken=True))
+        assert writer.closed and running.wait(2)
+        assert call(ui, '/api/flash', payload)[0] == 409
+        assert call(ui, '/api/review', {'image': 'current'})[0] == 409
+    finally:
+        finish.set()
+    result = settled(ui.jobs)
+    assert bool(result['error']) is fails
+    assert call(ui, '/api/flash', payload)[0] == 409
+    _, reconnect = call(ui)
+    assert {key: reconnect[key] for key in result} == result
+    assert len(controllers) == 1
+    if not fails:
+        assert controllers[0].active and controllers[0].image()[:len(image)] == image
+    new_payload = review(ui)
+    assert payload != new_payload
+    assert call(ui, '/api/flash', payload)[0] == 409
+    assert call(ui, '/api/flash', new_payload)[0] == 202
+    settled(ui.jobs)
+    assert len(controllers) == 2
+
+
+def test_image_id_is_not_flash_approval(ui, monkeypatch):
+    flashed = []
+    monkeypatch.setattr(webui, 'RADIO_OFF_DELAY', 0)
+    monkeypatch.setattr(bwflash, 'flash', lambda *args, **kwargs: flashed.append(True))
+    ui.jobs.update(image={'id': 'current', 'family': 'Brightway'}, info={'family': 'Brightway'})
+    statuses = []
+    for _ in range(2):
+        statuses.append(call(ui, '/api/flash', {'confirm': 'current'})[0])
+        settled(ui.jobs)
+    assert (statuses, flashed) == ([409, 409], [])
+
+
+def test_review_requires_current_image_and_connection_and_expires_on_restart(ui, monkeypatch):
+    monkeypatch.setattr(webui, 'RADIO_OFF_DELAY', 0)
+    monkeypatch.setattr(bwflash, 'flash', lambda *args, **kwargs: None)
+    ui.jobs.update(image={'id': 'current', 'family': 'Brightway'}, info={'family': 'LEQI'})
+    assert call(ui, '/api/review', {'image': 'current'})[0] == 409
+    ui.jobs.update(info={'family': 'Brightway'})
+    assert call(ui, '/api/review', {'image': 'previous'})[0] == 409
+    payload = review(ui)
+    restarted = webui.WebUI()
+    assert restarted.token != ui.token
+    assert call(restarted)[1]['image'] is None
+    assert call(restarted, '/api/flash', payload)[0] == 409
+    monkeypatch.setattr(bwflash, 'info', lambda: (b'uid', '0015'))
+    assert call(ui, '/api/info', {'family': 'Brightway'})[0] == 202
+    settled(ui.jobs)
+    assert call(ui, '/api/flash', payload)[0] == 409
+
+
 def test_disconnect_during_flash_continues_and_reconnect_reads_result(ui, monkeypatch):
     running, finish = threading.Event(), threading.Event()
     ui.jobs.update(image={'id': 'current', 'family': 'Brightway'}, info={'family': 'Brightway'})
@@ -259,7 +342,7 @@ def test_disconnect_during_flash_continues_and_reconnect_reads_result(ui, monkey
         progress(2, 2)
     monkeypatch.setattr(bwflash, 'flash', flash)
     try:
-        writer = call(ui, '/api/flash', {'confirm': 'current'}, writer=Writer(broken=True))
+        writer = call(ui, '/api/flash', review(ui), writer=Writer(broken=True))
         assert writer.closed and running.wait(2)
         status, state = call(ui)
         assert status == 200 and state['busy'] and (state['done'], state['total']) == (1, 2)
@@ -504,7 +587,7 @@ def test_flash_turns_radio_off_and_back_on(ui, monkeypatch, fails):
             raise bwflash.FlashError('transfer packet 1: CRC rejected')
     monkeypatch.setattr(bwflash, 'flash', flash)
     ui.jobs.update(image={'id': 'current', 'family': 'Brightway'}, info={'family': 'Brightway'})
-    call(ui, '/api/flash', {'confirm': 'current'})
+    call(ui, '/api/flash', review(ui))
     settled(ui.jobs)
     assert events == [False, 'flash', True]
 
@@ -524,7 +607,7 @@ def test_battery_guard_rechecks_on_server(ui, monkeypatch, values, override, all
     monkeypatch.setattr(bwflash, 'flash', lambda *a, **kw: flashed.append(True))
     ui.jobs.update(image={'id': 'current', 'family': 'Brightway'}, info={'family': 'Brightway'},
                    data={'battery_percent': 99}, battery_warning=None)
-    assert call(ui, '/api/flash', {'confirm': 'current', 'battery_override': override})[0] == 202
+    assert call(ui, '/api/flash', dict(review(ui), battery_override=override))[0] == 202
     state = settled(ui.jobs)
     assert bool(flashed) is allowed
     assert (state['error'] is None) is allowed
@@ -543,7 +626,7 @@ def test_battery_uart_failure_requires_override(ui, monkeypatch, override):
     monkeypatch.setattr(webui, 'RADIO_OFF_DELAY', 0)
     monkeypatch.setattr(bwflash, 'flash', lambda *a, **kw: flashed.append(True))
     ui.jobs.update(image={'id': 'id', 'family': 'Brightway'}, info={'family': 'Brightway'})
-    call(ui, '/api/flash', {'confirm': 'id', 'battery_override': override})
+    call(ui, '/api/flash', dict(review(ui, 'id'), battery_override=override))
     state = settled(ui.jobs)
     assert bool(flashed) is override
     assert 'could not be read' in state['battery_warning']
@@ -556,7 +639,7 @@ def test_leqi_flash_does_not_read_brightway_battery(ui, monkeypatch):
     monkeypatch.setattr(webui, 'RADIO_OFF_DELAY', 0)
     monkeypatch.setattr(leqiflash, 'flash', lambda *a, **kw: None)
     ui.jobs.update(image={'id': 'id', 'family': 'LEQI'}, info={'family': 'LEQI'})
-    call(ui, '/api/flash', {'confirm': 'id'})
+    call(ui, '/api/flash', review(ui, 'id'))
     assert settled(ui.jobs)['error'] is None
 
 

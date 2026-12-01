@@ -23,7 +23,7 @@ PAGE_PATH = 'webui.html'
 RADIO_OFF_DELAY = 1.5  # seconds: lets the flash request's reply reach the phone first
 SAFE_PINS = (4, 5, 13, 14, 16, 17, 18, 19, 21, 22, 23, 25, 26, 27, 32, 33)
 ROUTES = {'/': 'GET', '/api/status': 'GET', '/api/upload': 'POST',
-          '/api/info': 'POST', '/api/flash': 'POST', '/api/probe': 'POST',
+          '/api/info': 'POST', '/api/review': 'POST', '/api/flash': 'POST', '/api/probe': 'POST',
           '/api/data': 'POST', '/api/battery': 'POST', '/api/light': 'POST',
           '/api/light_off': 'POST'}
 
@@ -132,7 +132,8 @@ class Jobs:
         self.gate = _thread.allocate_lock()
         self.mutex = _thread.allocate_lock()
         self.state = dict(busy=False, job=None, done=0, total=0, image=None,
-                          info=None, data=None, battery_warning=None, error=None, result=None)
+                          info=None, data=None, confirmation=None, battery_warning=None,
+                          error=None, result=None)
 
     def update(self, **values):
         with self.mutex:
@@ -142,9 +143,15 @@ class Jobs:
         with self.mutex:
             return self.state.copy()
 
-    def claim(self, name):
+    def acquire(self):
         if not self.gate.acquire(0):
             raise HTTPError(409, 'Busy: wait for the current upload or ESC operation')
+
+    def claim(self, name):
+        self.acquire()
+        self.begin(name)
+
+    def begin(self, name):
         self.update(busy=True, job=name, done=0, total=0, error=None, result=None)
 
     def release(self):
@@ -238,6 +245,14 @@ class Jobs:
         self.update(battery_warning=telemetry.battery_warning(values))
         return 'Battery checked for flash review.'
 
+    def review(self, family, confirmation):
+        if family == 'Brightway':
+            self.battery()
+        else:
+            self.update(battery_warning=None)
+        self.update(confirmation=confirmation)
+        return 'Flash review ready.'
+
     def flash(self, family, battery_override=False):
         # The radio corrupts UART traffic, so the AP is off for the whole flash.
         time.sleep(RADIO_OFF_DELAY)
@@ -308,7 +323,7 @@ class WebUI:
         self.jobs.claim('upload/preflight')
         owned = True
         try:
-            self.jobs.update(image=None)
+            self.jobs.update(image=None, confirmation=None)
             await asyncio.wait_for(stream_upload(reader, length), 180)
             owned = False
             self.jobs.start_owned(self.jobs.validate)
@@ -321,22 +336,30 @@ class WebUI:
                 self.jobs.release()
 
     def operation(self, path, data):
-        self.jobs.claim(path.rsplit('/', 1)[1])
+        self.jobs.acquire()
         owned = True
         try:
             state = self.jobs.snapshot()
+            reply = {'accepted': True}
             if path == '/api/info':
                 family = data.get('family')
                 self.jobs.module(family)
-                self.jobs.update(info=None)
                 function, args = self.jobs.info, (family,)
-            elif path == '/api/flash':
+            elif path in ('/api/review', '/api/flash'):
                 image, info = state['image'], state['info']
-                if not image or data.get('confirm') != image['id']:
-                    raise HTTPError(409, 'Upload, inspect and confirm the current image first')
-                if not info or info['family'] != image['family']:
+                if not image or not info or info['family'] != image['family']:
                     raise HTTPError(409, 'Check the connection for the image family first')
-                function, args = self.jobs.flash, (image['family'], data.get('battery_override') is True)
+                if path == '/api/review':
+                    if data.get('image') != image['id']:
+                        raise HTTPError(409, 'Image changed; review the current image')
+                    confirmation = binascii.hexlify(os.urandom(16)).decode()
+                    reply['review'] = confirmation
+                    function, args = self.jobs.review, (image['family'], confirmation)
+                else:
+                    confirmation = state['confirmation']
+                    if not confirmation or data.get('confirm') != confirmation:
+                        raise HTTPError(409, 'This approval is missing, expired or already used. Review flash again.')
+                    function, args = self.jobs.flash, (image['family'], data.get('battery_override') is True)
             elif path in ('/api/data', '/api/light', '/api/battery'):
                 if data.get('family') != 'Brightway':
                     raise HTTPError(400, 'Data and light test: not supported for LEQI yet')
@@ -353,11 +376,16 @@ class WebUI:
                         any(type(p) is not int or p not in SAFE_PINS for p in pins) or
                         len(set(pins)) != len(pins)):
                     raise HTTPError(400, 'Choose 1 to 6 distinct safe GPIOs: ' + str(SAFE_PINS))
-                self.jobs.update(info=None)
                 function, args = self.jobs.probe, (tuple(pins),)
+            # Validate under the gate before clearing the previous result or consuming approval.
+            self.jobs.begin(path.rsplit('/', 1)[1])
+            if path in ('/api/info', '/api/probe'):
+                self.jobs.update(info=None, confirmation=None)
+            elif path in ('/api/review', '/api/flash'):
+                self.jobs.update(confirmation=None)
             owned = False
             self.jobs.start_owned(function, args)
-            return 202, {'accepted': True}
+            return 202, reply
         finally:
             if owned:
                 self.jobs.release()

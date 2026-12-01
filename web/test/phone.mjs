@@ -1,0 +1,216 @@
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import {test} from 'node:test';
+import {runInNewContext} from 'node:vm';
+
+const script = readFileSync(new URL('../../esp32/webui.html', import.meta.url), 'utf8')
+  .match(/<script>([\s\S]*?)<\/script>/)[1];
+const board = {
+  token: 'fake-token', busy: false, done: 0, total: 0,
+  info: {family: 'Brightway', uid: 'FAKE-UID-ONLY', version: '0015'},
+  image: {id: 'image', family: 'Brightway', size: 8192},
+  data: {battery_serial: 'FAKE-BATTERY', esc_serial: 'FAKE-ESC', scooter_serial: 'FAKE-SCOOTER'},
+};
+
+function response(data) {
+  return {ok: true, json: async () => ({...data})};
+}
+
+function stalled(signal) {
+  return new Promise((resolve, reject) => {
+    signal?.addEventListener('abort', () => reject(signal.reason), {once: true});
+  });
+}
+
+async function flush() {
+  await new Promise(resolve => setImmediate(resolve));
+}
+
+function page(handle) {
+  let now = 0, sequence = 0;
+  const timers = new Map(), elements = new Map(), requests = [];
+  function el(id) {
+    if (!elements.has(id)) elements.set(id, {
+      textContent: '', hidden: ['confirmBox', 'cancel', 'serials', 'overrideLabel'].includes(id),
+      checked: false, value: id === 'family' ? 'Brightway' : '',
+    });
+    return elements.get(id);
+  }
+
+  runInNewContext(script, {
+    document: {getElementById: el}, AbortController,
+    fetch: (url, options) => {
+      requests.push({url, options});
+      return handle(url, options);
+    },
+    setTimeout: (callback, delay) => {
+      timers.set(++sequence, {callback, at: now + delay});
+      return sequence;
+    },
+    clearTimeout: id => timers.delete(id),
+    setInterval: () => {},
+  });
+
+  async function advance(ms) {
+    const end = now + ms;
+    while (true) {
+      const next = [...timers].filter(([, timer]) => timer.at <= end)
+        .sort((a, b) => a[1].at - b[1].at)[0];
+      if (!next) break;
+      const [id, timer] = next;
+      now = timer.at;
+      timers.delete(id);
+      timer.callback();
+      await flush();
+    }
+    now = end;
+  }
+
+  function visibleText() {
+    return [...elements.values()].filter(item => !item.hidden).map(item => item.textContent).join('\n');
+  }
+  return {el, advance, visibleText, requests};
+}
+
+test('successful status polls stay on one 1.2 second chain', async () => {
+  const ui = page(async () => response(board));
+  await flush();
+  assert.equal(ui.requests.length, 1);
+  await ui.advance(1199);
+  assert.equal(ui.requests.length, 1);
+  await ui.advance(2401);
+  assert.equal(ui.requests.length, 4);
+  assert.match(ui.el('network').textContent, /Board connected/);
+});
+
+for (const stage of ['fetch', 'json']) {
+  test(`status ${stage} timeout reports connection loss and resumes polling`, async () => {
+    let calls = 0;
+    const ui = page(async (url, {signal}) => {
+      if (++calls !== 1) return response(board);
+      if (stage === 'fetch') return stalled(signal);
+      return {ok: true, json: () => stalled(signal)};
+    });
+    await flush();
+    await ui.advance(10000);
+    assert.match(ui.el('network').textContent, /Board unreachable.*A running flash continues/);
+    await ui.advance(1200);
+    assert.equal(calls, 2);
+    assert.match(ui.el('network').textContent, /Board connected/);
+  });
+}
+
+for (const stage of ['review reply', 'status body']) {
+  test(`review times out waiting for ${stage}, then allows another review`, async () => {
+    let reviews = 0, recovered = false;
+    const ui = page(async (url, {signal}) => {
+      if (url === '/api/review') {
+        reviews++;
+        if (reviews === 1 && stage === 'review reply') return stalled(signal);
+        return response({review: `review-${reviews}`});
+      }
+      if (reviews === 1 && !recovered) return {ok: true, json: () => stalled(signal)};
+      return response({...board, confirmation: reviews ? `review-${reviews}` : null});
+    });
+    await flush();
+    ui.el('review').onclick();
+    await flush();
+    await ui.advance(30000);
+    assert.equal(ui.el('confirmBox').hidden, true);
+    assert.match(ui.el('error').textContent, /Review timed out/);
+    recovered = true;
+    await ui.advance(12000);
+    assert.equal(ui.el('review').disabled, false);
+    ui.el('review').onclick();
+    await flush();
+    await ui.advance(300);
+    assert.equal(ui.el('confirmBox').hidden, false);
+  });
+}
+
+test('Cancel releases review and a late response cannot reopen or replace confirmation', async () => {
+  let resolveFirst, reviews = 0;
+  const ui = page(async (url, options) => {
+    if (url === '/api/review') {
+      if (++reviews === 1) return new Promise(resolve => { resolveFirst = resolve; });
+      return response({review: 'new'});
+    }
+    if (url === '/api/flash') return response({accepted: true});
+    return response({...board, confirmation: reviews === 2 ? 'new' : null});
+  });
+  await flush();
+  ui.el('review').onclick();
+  await flush();
+  assert.equal(ui.el('cancel').hidden, false);
+  ui.el('cancel').onclick();
+  assert.equal(ui.el('review').disabled, false);
+  ui.el('review').onclick();
+  await flush();
+  await ui.advance(300);
+  resolveFirst(response({review: 'old'}));
+  await flush();
+  assert.equal(ui.el('confirmBox').hidden, false);
+  ui.el('agree').checked = true;
+  ui.el('agree').onchange();
+  await ui.el('flash').onclick();
+  const flash = ui.requests.filter(req => req.url === '/api/flash');
+  assert.equal(flash.length, 1);
+  assert.equal(JSON.parse(flash[0].options.body).confirm, 'new');
+});
+
+test('lost flash reply recovers through status without repeating the POST', async () => {
+  let flashed = false;
+  const ui = page(async (url, {signal}) => {
+    if (url === '/api/review') return response({review: 'review'});
+    if (url === '/api/flash') {
+      flashed = true;
+      return stalled(signal);
+    }
+    return response({...board, confirmation: flashed ? null : 'review',
+      result: flashed ? 'Flash completed' : null});
+  });
+  await flush();
+  ui.el('review').onclick();
+  await flush();
+  await ui.advance(300);
+  ui.el('agree').checked = true;
+  ui.el('agree').onchange();
+  ui.el('flash').onclick();
+  await flush();
+  await ui.advance(12000);
+  assert.equal(ui.requests.filter(req => req.url === '/api/flash').length, 1);
+  assert.match(ui.el('result').textContent, /Flash completed/);
+  assert.equal(ui.el('review').disabled, false);
+  assert.equal(ui.el('confirmBox').hidden, true);
+});
+
+test('device identifiers appear only with Show private serial numbers enabled', async () => {
+  let status = board;
+  const ui = page(async () => response(status));
+  await flush();
+  assert.match(ui.el('device').textContent, /Family: Brightway\nVersion: 0015/);
+  for (const id of ['FAKE-UID-ONLY', 'FAKE-BATTERY', 'FAKE-ESC', 'FAKE-SCOOTER']) {
+    assert.ok(!ui.visibleText().includes(id));
+  }
+  ui.el('showSerials').checked = true;
+  ui.el('showSerials').onchange();
+  for (const id of ['FAKE-UID-ONLY', 'FAKE-BATTERY', 'FAKE-ESC', 'FAKE-SCOOTER']) {
+    assert.ok(ui.el('serials').textContent.includes(id));
+  }
+  ui.el('showSerials').checked = false;
+  ui.el('showSerials').onchange();
+  await ui.advance(1200);
+  assert.equal(ui.el('serials').textContent, '');
+  assert.ok(!ui.visibleText().includes('FAKE-UID-ONLY'));
+  ui.el('showSerials').checked = true;
+  ui.el('family').value = 'LEQI';
+  ui.el('family').onchange();
+  assert.equal(ui.el('showSerials').checked, false);
+  status = {...board, info: {family: 'LEQI', version: '0120', region: 'EU1'}};
+  await ui.advance(1200);
+  assert.match(ui.el('device').textContent, /Version: 0120\nRegion: EU1/);
+  assert.ok(!ui.visibleText().includes('FAKE-UID-ONLY'));
+  status = {...board, info: null};
+  await ui.advance(1200);
+  assert.match(ui.el('device').textContent, /No successful controller read/);
+});
