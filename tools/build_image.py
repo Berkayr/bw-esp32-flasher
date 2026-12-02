@@ -130,9 +130,22 @@ def filesystem_image(size, notice):
     return data
 
 
+def build_pins():
+    """Read the exact pins from requirements-build.txt so Dependabot bumps apply."""
+    pins = []
+    for line in (ROOT / 'tools/requirements-build.txt').read_text().splitlines():
+        line = line.split('#', 1)[0].strip()
+        if line:
+            package, sep, expected = line.partition('==')
+            if not sep:
+                raise ValueError('Unpinned build requirement: ' + line)
+            pins.append((package.strip(), expected.strip()))
+    return pins
+
+
 def main():
     from importlib.metadata import version
-    for package, expected in [('littlefs-python', '0.15.0'), ('esptool', '5.1.0')]:
+    for package, expected in build_pins():
         if version(package) != expected:
             raise RuntimeError('Install tools/requirements-build.txt: ' + package + '==' + expected)
     data = verify_download(urllib.request.urlopen(MICROPYTHON_URL, timeout=60).read())

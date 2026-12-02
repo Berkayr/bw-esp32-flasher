@@ -81,3 +81,11 @@ def test_filesystem_notice_readback():
     assert 'webui.py' in fs.listdir('/') and 'main.py' in fs.listdir('/')
     assert 'wifi.txt' not in fs.listdir('/')
     fs.unmount()
+
+
+def test_build_pins_follow_requirements_file():
+    lines = (ROOT / 'tools/requirements-build.txt').read_text().splitlines()
+    expected = [tuple(part.strip() for part in line.split('==')) for line in lines
+                if line.strip() and not line.startswith('#')]
+    assert build.build_pins() == expected
+    assert {name for name, _ in expected} == {'littlefs-python', 'esptool'}
