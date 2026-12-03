@@ -1,7 +1,9 @@
 # Building the browser installer
 
 This is a maintainer tool. Users only need desktop Chrome/Edge and a USB cable.
-Use Python 3.10+ (verified with 3.12), `littlefs-python==0.15.0` and `esptool==5.1.0`:
+Use Python 3.12 as in CI. Create and activate a virtual environment, then run these
+commands from the repository root. [requirements-build.txt](requirements-build.txt)
+pins the LittleFS and esptool versions:
 
 ```sh
 python -m pip install -r tools/requirements-build.txt
@@ -12,7 +14,8 @@ Output: `web/firmware/bw-esp32-flasher.bin`, a single 4 MiB image written at off
 It includes the stock bootloader, partition table and application at their original addresses,
 then a LittleFS2 volume with every `esp32/*.py` file and `esp32/webui.html`, plus an on-board `NOTICE.txt`.
 The script never opens a serial port. Binaries are ignored; include the generated file in the
-Pages artifact; `.github/workflows/pages.yml` builds and publishes it on every release.
+Pages artifact. The [Pages workflow](../.github/workflows/pages.yml) builds and publishes it
+when a release is published or the workflow is run manually.
 The manifest and local wiring image make `web/` self-contained apart from ESP Web Tools' CDN.
 The source wiring drawing is `docs/wiring-esp32.svg`; keep its `web/docs/` copy in sync.
 
@@ -21,9 +24,7 @@ Pinned inputs:
 | Input | Exact version/source | SHA-256 |
 |---|---|---|
 | MicroPython | [ESP32_GENERIC-20260824-v1.29.0.bin](https://micropython.org/resources/firmware/ESP32_GENERIC-20260824-v1.29.0.bin) | `e67ad6015a0a504c1fec9aa9bbf589d0432ed28e62546f4f8dd8a147f8bd95f6` |
-| littlefs-python | 0.15.0 (sdist) | `0d1151d9b868c589da7c8ab6202ff52eaa99c116b9f9216b054a252f75eeb260` |
-| esptool | 5.1.0 (sdist) | `2ea9bcd7eb263d380a4fe0170856a10e4c65e3f38c757ebdc73584c8dd8322da` |
-| ESP Web Tools | [10.5.2 install-button.js](https://unpkg.com/esp-web-tools@10.5.2/dist/web/install-button.js?module) | Exact version URL in `web/index.html`; dependencies loaded by the CDN |
+| ESP Web Tools | [10.5.2 install-button.js](https://unpkg.com/esp-web-tools@10.5.2/dist/web/install-button.js?module) | — (the HTML pins a version URL; dependencies load from the CDN) |
 
 The builder also downloads the [MicroPython v1.29.0 licence](https://github.com/micropython/micropython/blob/v1.29.0/LICENSE),
 SHA-256 `80d3459978572b5bbb1dd274a98b01a625aeff467588ad69cefdf7eb607c1306`.
@@ -34,10 +35,9 @@ the upstream licence inventory. Publish the notice alongside the image. Only `.b
 are ignored in that directory. No per-board password is baked into the image: `wifi.txt`
 is created on first boot.
 
-The builder enforces the MicroPython hash and Python tool versions. The sdist hashes above
-identify the releases; pip may install platform wheels. Transitive Python build dependencies
-are not locked. `littlefs-python` is needed to author/read back the filesystem; esptool is
-needed to merge at ESP32 flash addresses. Neither dependency runs on the board or in our UI.
+The builder enforces the MicroPython hashes and Python tool versions. Python build package
+hashes and transitive dependencies are unpinned. `littlefs-python` authors and reads back the
+filesystem. esptool merges the images at their ESP32 flash addresses. Both are host build tools.
 
 The partition parser validates entry bounds, overlap and the table MD5 when present.
 MicroPython 1.29.0's stock table has **no explicit vfs entry**. As in

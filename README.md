@@ -1,16 +1,32 @@
 # bw-esp32-flasher
 
-Flash Brightway or LEQI scooter controllers with an ESP32, with USB and offline Wi-Fi interfaces.
+An ESP32 firmware flasher for scooter owners and repairers working with Brightway or LEQI controllers over USB or offline Wi-Fi.
+
+[![Host tests](https://github.com/Berkayr/bw-esp32-flasher/actions/workflows/test.yml/badge.svg?branch=main)](.github/workflows/test.yml)
+[![Release v0.1.0](https://img.shields.io/badge/release-v0.1.0-blue)](https://github.com/Berkayr/bw-esp32-flasher/releases/tag/v0.1.0)
+[![Licence CC BY-NC-SA 4.0](https://img.shields.io/badge/licence-CC%20BY--NC--SA%204.0-lightgrey)](LICENSE)
+
+**Hardware verified:** Xiaomi Electric Scooter 5 (Brightway), classic ESP32-WROOM-32 with 4 MiB flash, Windows 11 + Edge over USB, and a PC as the ESP32's Wi-Fi client. Desktop Chrome supports Web Serial. Android and iPhone browsers, other scooter models and LEQI hardware remain untested here.
+
+## Quick start
+
+1. Use a classic **ESP32-WROOM-32 with exactly 4 MiB flash** and a USB data cable. Disconnect the scooter wires and open the [browser flasher](https://berkayr.github.io/bw-esp32-flasher/) in desktop Chrome or Edge.
+2. Click **Install ESP32 flasher**, select the board's USB port and choose erase when prompted. This removes existing ESP32 files. Already installed? Skip to **Connect ESP32**.
+3. Close the installer dialog and click **Connect ESP32**. Follow the [PC browser guide](#e-pc-browser-no-install) for wiring and controller checks, or [switch to offline Wi-Fi](#c-phone-only-wi-fi).
+
+Flashing can brick the scooter controller. Use firmware for your exact model and read the [legal disclaimer](LEGAL_DISCLAIMER.md).
+
+<a href="docs/screenshot-pc.png"><img src="docs/screenshot-pc.png" width="180" alt="Desktop flasher showing ESP32 install, USB connect, wiring and connection checks"></a>
 
 ## Pick your setup
 
 | Setup | You need | Status |
 |---|---|---|
-| **A. ESP32 alone** (this repo) | classic ESP32-WROOM-32 dev board (MicroPython 1.29.0) | ✅ tested: Xiaomi Scooter 5, full flash in 251 s |
-| **B. Arduino Uno / Nano as adapter** + bw-flasher | Uno or Nano, RESET jumper, **3.3 V level shifter required** | ⚠️ untested |
-| **C. Phone only (Wi-Fi)** | ESP32-WROOM-32, powerbank, phone | ✅ tested with a PC as the Wi-Fi client: full flash on a Xiaomi 5; phone browsers untested |
+| **A. ESP32 alone** (this repo) | classic ESP32-WROOM-32 dev board (MicroPython 1.29.0) | Hardware tested: Xiaomi Scooter 5, full flash in 251 s |
+| **B. Arduino Uno / Nano as adapter** + bw-flasher | Uno or Nano, RESET jumper, **3.3 V level shifter required** | Untested |
+| **C. Phone only (Wi-Fi)** | ESP32-WROOM-32, powerbank, phone | Hardware tested with a PC as the Wi-Fi client: full flash on a Xiaomi 5; phone browsers untested |
 | D. USB-UART dongle + bw-flasher | **3.3 V logic** CH340/CP2102 adapter | Standard upstream setup; not retested here |
-| **E. PC browser (no install)** | ESP32-WROOM-32 (4 MiB), desktop Chrome/Edge | ✅ tested on Windows 11 + Edge with a Xiaomi 5: one-click install, connect, data, light, full flash in 256 s |
+| **E. PC browser (no install)** | ESP32-WROOM-32 (4 MiB), desktop Chrome/Edge | Hardware tested on Windows 11 + Edge with a Xiaomi 5: one-click install, connect, data, light, full flash in 256 s |
 
 All setups need a cable to the ESC's dashboard connector and some Dupont jumper wires.
 
@@ -31,7 +47,7 @@ Hosted page: <https://berkayr.github.io/bw-esp32-flasher/> (desktop Chrome/Edge)
 ```sh
 git clone https://github.com/Berkayr/bw-esp32-flasher.git
 cd bw-esp32-flasher
-python3 -m http.server -d web
+python3 -m http.server --bind 127.0.0.1 --directory web
 # Open http://localhost:8000 in desktop Chrome/Edge.
 ```
 
@@ -64,25 +80,14 @@ Firefox, Safari and mobile browsers show guidance to desktop Chrome/Edge or phon
 After disconnecting USB control, press ESP32 RESET to restart phone Wi-Fi mode, once no flash
 is running. Phone mode remains available from the same installed image.
 
-**Maintainer build and local preview** (not needed by end users):
-
-```sh
-python -m venv .venv
-# Activate .venv using your platform's command, then:
-python -m pip install -r tools/requirements-build.txt
-python tools/build_image.py
-python -m http.server -d web
-# Open http://localhost:8000 in desktop Chrome/Edge.
-node --test web/test/*.mjs
-```
-
 Localhost is a secure context for Web Serial. Remote hosting requires HTTPS.
-The build downloads and SHA-256 verifies **MicroPython ESP32_GENERIC 1.29.0** and uses
-**littlefs-python 0.15.0** and **esptool 5.1.0** to produce
-`web/firmware/bw-esp32-flasher.bin` (4 MiB, flash offset 0). See
-[build details and pinned hashes](tools/README.md). The binary output is ignored and is not committed; keep the generated `NOTICE.txt` with the published image.
+The [installer build guide](tools/README.md) shows how to build
+`web/firmware/bw-esp32-flasher.bin` (4 MiB, flash offset 0) from a SHA-256-verified
+**MicroPython ESP32_GENERIC 1.29.0** image using the [pinned build tools](tools/requirements-build.txt).
+The generated binary is ignored. Keep `NOTICE.txt` with the published image.
 Publish the **contents of `web/`**, including the generated `firmware/` directory, as the Pages
-artifact so that `index.html` is at the site's root. `.github/workflows/pages.yml` does this on every published release.
+artifact so that `index.html` is at the site's root. The [Pages workflow](.github/workflows/pages.yml)
+runs on published releases and supports manual dispatch.
 Without the built image, installation is disabled with an explanation; installed boards can
 still connect. To update modules, rebuild and reinstall; installation erases previous files.
 
@@ -117,7 +122,7 @@ rejected by the ESC at packet 1. With the radio off, every read and both full fl
 Your phone may switch to another network meanwhile: rejoin `bw-flasher-XXXX` afterwards to see the result.
 The connection check reads the ESC until two replies agree, for the same reason.
 
-1. Install **MicroPython 1.29 / ESP32_GENERIC** once (see setup A below). Copy all files:
+1. Install **MicroPython 1.29.0 / ESP32_GENERIC** once (see [setup A](#a-esp32-alone)). Copy all files:
    ```
    mpremote cp esp32/bwflash.py :bwflash.py + cp esp32/leqiflash.py :leqiflash.py + cp esp32/flasher.py :flasher.py + cp esp32/probe.py :probe.py + cp esp32/telemetry.py :telemetry.py + cp esp32/webui.py :webui.py + cp esp32/webui.html :webui.html + cp esp32/main.py :main.py
    mpremote reset
@@ -253,12 +258,13 @@ listing a family and cable does not guarantee an available or compatible patched
 
 ![ESP32 wiring](docs/wiring-esp32.svg)
 
-1. **Install MicroPython on the ESP32** (once). Download the
-   [ESP32_GENERIC](https://micropython.org/download/ESP32_GENERIC/) image, then:
+1. **Install MicroPython on the ESP32** (once). Download
+   [ESP32_GENERIC-20260824-v1.29.0.bin](https://micropython.org/resources/firmware/ESP32_GENERIC-20260824-v1.29.0.bin)
+   into the current directory. These commands erase the ESP32's existing files:
    ```
-   pip install esptool mpremote
-   esptool --chip esp32 erase_flash
-   esptool --chip esp32 write_flash -z 0x1000 ESP32_GENERIC-<version>.bin
+   python -m pip install "esptool>=5,<6" mpremote
+   esptool --chip esp32 erase-flash
+   esptool --chip esp32 write-flash -z 0x1000 ESP32_GENERIC-20260824-v1.29.0.bin
    ```
 2. **Select USB-only mode** (the Wi-Fi UI is the default with the full installation above):
    ```
@@ -276,7 +282,7 @@ listing a family and cable does not guarantee an available or compatible patched
    ```
    mpremote exec "import bwflash; print(bwflash.info())"
    ```
-   You should see the UID and the current version, e.g. `(b'Lspd…', '0015')`.
+   The command prints the controller's UID and version, for example firmware version `0015`.
    For LEQI use `mpremote exec "import leqiflash; print(leqiflash.info())"`;
    it returns `(version, region)` from the read-only DeviceInfo command.
 5. **Flash.** The image selects the family automatically. Brightway on our Xiaomi 5 takes about 4 minutes. Don't touch the cable or the power button while it runs.
@@ -393,7 +399,9 @@ Polling and delays match upstream: 50 ms after TX, 10 ms poll, 20 ms short-reply
 The image is streamed from the ESP32's filesystem, so it doesn't have to fit in RAM.
 LEQI validation reads at most 1024 bytes at a time (density sample at most 896 bytes),
 transfer reads 128 bytes, and detection scans in 4096-byte blocks. No new runtime dependency
-is required. Hardware heap use on MicroPython 1.29/classic ESP32 remains unmeasured.
+is required. Hardware heap use on MicroPython 1.29.0 with a classic ESP32 remains unmeasured.
+
+## Host tests
 
 `tests/test_webui.py` covers bounded HTTP parsing, streaming uploads, preflight, job locking,
 GPIO restrictions, progress callbacks, and a disconnected phone during a fake flash.
@@ -401,31 +409,33 @@ GPIO restrictions, progress callbacks, and a disconnected phone during a fake fl
 `tests/test_bwflash.py` and `tests/test_leqiflash.py` run both this port and the original bw-flasher against a fake ESC. It checks
 that the image arrives byte for byte and that both flashers send identical traffic. Tests generate a small synthetic image by default;
 no real firmware is included or required. LEQI tests cover both body variants, byte-identical TX,
-reconstructed firmware, virtual-clock delays, retries, malformed replies and bounded reads:
+reconstructed firmware, virtual-clock delays, retries, malformed replies and bounded reads.
 
-Use Python 3.12, Git and **Node.js >= 20**. From a clean source checkout, install
-pytest in an isolated environment and fetch the same upstream revision as CI:
+Use Python 3.12, Git and **Node.js >= 20**. Run from the repository root.
+The [Host tests workflow](.github/workflows/test.yml) compiles the Python sources, builds
+the browser installer and runs both suites with Python 3.12 and Node.js 20.
 
 ```sh
 python3 -m venv .venv
 # POSIX:
 . .venv/bin/activate
 # Windows PowerShell instead: .venv\Scripts\Activate.ps1
-python -m pip install pytest==8.4.2
+python -m pip install pytest==8.4.2 -r tools/requirements-build.txt
 git clone https://github.com/scooterteam/bw-flasher.git upstream-bw-flasher
 git -C upstream-bw-flasher checkout 8baeea1362494dd233ad993b1bfd27367d7dbdcb
 # POSIX:
 export BW_FLASHER_SRC="$PWD/upstream-bw-flasher"
 # Windows PowerShell instead: $env:BW_FLASHER_SRC = "$PWD/upstream-bw-flasher"
+python -m compileall -q esp32 tools tests
 python -m pytest -q tests
 node --test web/test/*.mjs
 ```
 
 Keep `upstream-bw-flasher/` out of commits (or clone it outside this checkout and set the path).
-Alternatively, with [uv](https://docs.astral.sh/uv/) installed, replace the pytest installation
-and invocation with `uvx --with pytest==8.4.2 pytest -q tests` after setting `BW_FLASHER_SRC`.
 No upstream dependencies are needed: tests stub the desktop serial interface. To test your own
 image, set `BW_FIRMWARE` to its `.bin` path using your shell's environment syntax; never commit it.
+
+## Public interfaces
 
 The public interfaces are `flasher.flash(path)`, Brightway `bwflash.info()` / `bwflash.flash(path)`,
 LEQI `leqiflash.info()` / `leqiflash.flash(path)`, GPIO constants in `bwflash.py`, and the browser UIs.

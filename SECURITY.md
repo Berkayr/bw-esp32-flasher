@@ -1,7 +1,7 @@
 # Security policy
 
-The current unreleased 0.1.x source is the supported development line. Older snapshots
-have no separate security maintenance; update to the latest reviewed source.
+The 0.1.x source is the supported development line. For updates, use the latest reviewed
+source. See [CHANGELOG.md](CHANGELOG.md) for the tagged release history.
 
 Report vulnerabilities privately through [GitHub private reporting](https://github.com/Berkayr/bw-esp32-flasher/security/advisories/new)
 (Security → Report a vulnerability). Do not disclose an exploit in a public issue.
