@@ -2,6 +2,12 @@
 
 Changes follow [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Changed
+
+- Shortened the README and moved setup, wiring and protocol details into linked guides.
+
 ## [0.1.0] - 2026-11-17
 
 ### Added
