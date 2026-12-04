@@ -26,19 +26,20 @@ async function flush() {
   await new Promise(resolve => setImmediate(resolve));
 }
 
-function page(handle) {
+function page(handle, navigator) {
   let now = 0, sequence = 0;
   const timers = new Map(), elements = new Map(), requests = [];
   function el(id) {
     if (!elements.has(id)) elements.set(id, {
       textContent: '', hidden: ['confirmBox', 'cancel', 'serials', 'overrideLabel'].includes(id),
       checked: false, value: id === 'family' ? 'Brightway' : '',
+      focus() {}, select() { this.selected = true; },
     });
     return elements.get(id);
   }
 
   runInNewContext(script, {
-    document: {getElementById: el}, AbortController,
+    document: {getElementById: el}, AbortController, navigator,
     fetch: (url, options) => {
       requests.push({url, options});
       return handle(url, options);
@@ -71,6 +72,27 @@ function page(handle) {
   }
   return {el, advance, visibleText, requests};
 }
+
+test('phone report copies only the report endpoint text and falls back when clipboard is blocked', async () => {
+  const report = 'bw-esp32-flasher diagnostic report\nStage: dfu_verify';
+  let blocked = true, copied;
+  const {el, requests} = page(url =>
+    response(url === '/api/report' ? {report, token: 'FAKE-TOKEN'} : board),
+  {clipboard: {async writeText(value) {
+    if (blocked) throw Error('Clipboard requires a secure context');
+    copied = value;
+  }}});
+  await el('copyReport').onclick();
+  assert.equal(el('reportText').value, report);
+  assert.equal(el('reportText').hidden, false);
+  assert.equal(el('reportText').selected, true);
+  assert.match(el('reportStatus').textContent, /Select and copy/);
+  blocked = false;
+  await el('copyReport').onclick();
+  assert.equal(copied, report);
+  assert.equal(el('reportText').hidden, true);
+  assert.ok(requests.filter(({url}) => url === '/api/report').every(({options}) => !options.method && !options.headers));
+});
 
 test('successful status polls stay on one 1.2 second chain', async () => {
   const ui = page(async () => response(board));

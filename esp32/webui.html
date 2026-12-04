@@ -43,6 +43,9 @@
 <button id="probe" type="button">Probe these wires</button>
 <p>Data/status frames → ESC TX → ESP32 RX. Held high → possible ESC RX, but could be a supply: verify first. Held low → possible ground or driven-low line. Floating → RX or keep-alive; if the scooter switches off, investigate keep-alive. Activity without Brightway frames is inconclusive, especially for LEQI.</p>
 <p>After probing, restore the normal wiring above and run Check connection again. Keep-alive is restored high when the probe ends.</p></section>
+<button id="copyReport" type="button">Copy diagnostic report</button>
+<p id="reportStatus" role="status"></p>
+<textarea id="reportText" aria-label="Diagnostic report" rows="8" style="width:100%;font:inherit" readonly hidden></textarea>
 </main>
 <footer><p>Based on bw-flasher by ScooterTeam · CC BY-NC-SA 4.0 · Unofficial, use at your own risk</p><p>Modified: ported to MicroPython by Berkayr, 2026.</p></footer>
 <script>
@@ -206,6 +209,26 @@ el('probe').onclick=()=>{const parts=el('pins').value.split(',').map(v=>v.trim()
 el('refresh').onclick=()=>send('data',{family:el('family').value,full:true});
 el('light').onclick=()=>send('light',{family:el('family').value});
 el('lightOff').onclick=()=>send('light_off',{});
+el('copyReport').onclick=async()=>{
+ const output=el('reportText'), message=el('reportStatus'), button=el('copyReport');
+ output.hidden=true;message.textContent='Reading diagnostic report…';button.disabled=true;
+ const controller=new AbortController();
+ const timer=setTimeout(()=>controller.abort(),STATUS_TIMEOUT);
+ try{
+  const reply=await fetch('/api/report',{cache:'no-store',signal:controller.signal});
+  if(!reply.ok)throw Error('Report unavailable');
+  const {report}=await reply.json();
+  output.value=report;
+  try{
+   await navigator.clipboard.writeText(report);
+   message.textContent='Diagnostic report copied.';
+  }catch(e){
+   output.hidden=false;output.focus();output.select();
+   message.textContent='Select and copy the diagnostic report below.';
+  }
+ }catch(e){message.textContent='Could not read the diagnostic report. Rejoin the board’s Wi-Fi and try again.';}
+ finally{clearTimeout(timer);button.disabled=false;}
+};
 el('showSerials').onchange=renderData;
 el('family').onchange=()=>{clearConfirmation();el('showSerials').checked=false;renderData();controls();};
 setInterval(()=>{if(el('autoRefresh').checked&&ready()&&!confirmation&&el('family').value==='Brightway')send('data',{family:'Brightway'});},2000);

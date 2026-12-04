@@ -2,19 +2,32 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {test} from 'node:test';
 import {runInNewContext} from 'node:vm';
-import {RawRepl} from '../repl.js';
-import {resultFrom, wifiCode} from '../device.js';
+import {RawRepl, crc32, parseProgress} from '../repl.js';
+import * as device from '../device.js';
+import {FakeRepl} from '../fake-device.js';
 
 const script = readFileSync(new URL('../app.js', import.meta.url), 'utf8')
   .replace(/^import .*;\n/gm, '');
 
-test('USB page can reconnect after a failed raw exit closes the port', async () => {
+function page(overrides = {}) {
   const elements = new Map();
   function el(id) {
-    if (!elements.has(id)) elements.set(id, {checked: false, value: 'Brightway'});
+    if (!elements.has(id)) elements.set(id, {
+      checked: false, value: id === 'family' ? 'Brightway' : '', focus() {}, select() {},
+    });
     return elements.get(id);
   }
+  const document = {getElementById: el, title: 'ESP32 scooter flasher',
+    createElement: () => ({}), head: {append() {}}};
+  runInNewContext(script, {
+    document, window: {isSecureContext: true, addEventListener() {}}, URLSearchParams, Uint8Array,
+    setInterval() {}, RawRepl, crc32, parseProgress, FakeRepl, ...device,
+    fetch: async () => ({ok: false}), ...overrides,
+  });
+  return {el, document};
+}
 
+test('USB page can reconnect after a failed raw exit closes the port', async () => {
   let closed = 0, selected = 0;
   const serial = {
     addEventListener() {},
@@ -34,11 +47,7 @@ test('USB page can reconnect after a failed raw exit closes the port', async () 
       };
     },
   };
-  runInNewContext(script, {
-    document: {getElementById: el}, window: {isSecureContext: true, addEventListener() {}},
-    navigator: {serial, userAgent: 'Desktop'}, setInterval() {}, RawRepl, resultFrom, wifiCode,
-    fetch: async () => ({ok: false}),
-  });
+  const {el} = page({navigator: {serial, userAgent: 'Desktop'}});
   await el('connect').onclick();
   await el('disconnect').onclick();
   assert.equal(closed, 1);
@@ -47,4 +56,121 @@ test('USB page can reconnect after a failed raw exit closes the port', async () 
   await el('connect').onclick();
   assert.equal(selected, 2);
   await el('disconnect').onclick();
+});
+
+test('USB report includes the failed stage but omits IDs, credentials and response content', async () => {
+  let copied;
+  const {el} = page({
+    navigator: {userAgent: 'Desktop', serial: {addEventListener() {}, requestPort() {}},
+      clipboard: {writeText: async report => { copied = report; }}},
+    RawRepl: class {
+      async open() { this.raw = true; }
+      async exec(code) {
+        if (code === device.wifiCode()) return '## {"ssid":"FAKE-SSID","password":"FAKE-WIFI","micropython":[1,29,0],"pins":[5,16,17]}';
+        if (code === device.infoCode('Brightway')) return '## {"family":"Brightway","uid":"FAKE-UID","version":"0015"}';
+        if (code === device.dataCode(true)) return '## {"battery_percent":81,"event":1,"esc_serial":"FAKE-SERIAL"}';
+        throw Error('Traceback\nFlashError: connect/UID: FAKE-UID FAKE-SERIAL FAKE-WIFI FAKE-TOKEN 203.0.113.1 aa112233');
+      }
+    },
+  });
+  await el('connect').onclick();
+  await el('check').onclick();
+  await el('copyReport').onclick();
+  assert.match(copied, /Connection replies matched: Yes/);
+  await el('refresh').onclick();
+  el('probeSafe').checked = true;
+  el('pins').value = '16,17';
+  await el('probe').onclick();
+  await el('copyReport').onclick();
+  assert.match(copied, /Last operation: probe\nStage: connect\/UID\nError: Controller UID read failed\./);
+  assert.match(copied, /Battery percent: 81/);
+  assert.match(copied, /MicroPython: 1\.29\.0/);
+  assert.match(copied, /GPIO \(TX\/RX\/keep-alive\): 5\/16\/17/);
+  assert.doesNotMatch(copied, /FAKE-(UID|SERIAL|WIFI|SSID|TOKEN)|203\.0\.113\.1|aa112233/);
+  assert.ok(Buffer.byteLength(copied) < 2048);
+  assert.equal(el('reportStatus').textContent, 'Diagnostic report copied.');
+});
+
+test('USB check rejects four inconsistent replies and reports the mismatch', async () => {
+  let rounds = 0;
+  const {el} = page({
+    navigator: {userAgent: 'Desktop', serial: {addEventListener() {}, requestPort() {}}},
+    RawRepl: class {
+      async open() { this.raw = true; }
+      async exec(code) {
+        if (code === device.wifiCode()) return '## {}';
+        return '## ' + JSON.stringify({family: 'Brightway', uid: 'SYNTHETIC-' + ++rounds, version: '0015'});
+      }
+    },
+  });
+  await el('connect').onclick();
+  await el('check').onclick();
+  await el('copyReport').onclick();
+  assert.equal(rounds, 4);
+  assert.match(el('device').textContent, /No stable controller reply/);
+  assert.match(el('reportText').value, /Connection replies matched: No/);
+  assert.doesNotMatch(el('reportText').value, /SYNTHETIC-/);
+  assert.equal(el('review').disabled, true);
+});
+
+test('demo completes the controller workflow without any serial access or installer request', async t => {
+  t.mock.timers.enable({apis: ['Date', 'setTimeout']});
+  let serialAccess = 0, requests = 0;
+  const forbid = () => { throw Error('Demo attempted hardware or network access'); };
+  const {el, document} = page({
+    window: {location: {search: '?demo=1'}, isSecureContext: true, addEventListener() {}},
+    navigator: {get serial() { serialAccess++; return {requestPort: forbid, addEventListener: forbid}; }},
+    fetch: () => { requests++; return forbid(); },
+    RawRepl: class { constructor() { forbid(); } },
+  });
+  const html = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+  assert.match(html, /href="\?demo=1">Try without hardware/);
+  assert.match(html, /id="demoBanner" hidden>DEMO · No hardware<\/p>/);
+  assert.doesNotMatch(html, /<script[^>]+https?:/);
+  assert.equal(el('demoBanner').hidden, false);
+  assert.match(document.title, /\(demo\)$/);
+  assert.equal(el('installSection').hidden, true);
+  assert.equal(el('unsupported').hidden, true);
+
+  await el('connect').onclick();
+  assert.match(el('status').textContent, /Simulated ESP32 connected/);
+  el('probeSafe').checked = true;
+  el('pins').value = '16,17';
+  await el('probe').onclick();
+  assert.match(el('probeResult').textContent, /ESC TX → GPIO16/);
+  await el('check').onclick();
+  assert.match(el('device').textContent, /Brightway.*9999/);
+  await el('refresh').onclick();
+  assert.equal(el('batteryGauge').textContent, '84 %');
+  const light = el('light').onclick();
+  assert.equal(el('lightOff').disabled, false);
+  el('lightOff').onclick();
+  await light;
+  assert.match(el('result').textContent, /Simulated tail light switched off/);
+
+  await el('demoSample').onclick();
+  assert.match(el('image').textContent, /8192 bytes · Model ID: DEMO/);
+  el('file').files = [{name: 'test.bin', size: 4096, arrayBuffer: forbid}];
+  el('file').onchange();
+  await el('upload').onclick();
+  assert.match(el('image').textContent, /4096 bytes · Model ID: DEMO/);
+  await el('review').onclick();
+  assert.equal(el('confirmBox').hidden, false);
+  assert.equal(el('flash').onclick(), undefined);
+  el('agree').checked = true;
+  el('agree').onchange();
+  const start = Date.now(), flash = el('flash').onclick();
+  for (let step = 0; step < 69; step++) {
+    t.mock.timers.tick(290);
+    await new Promise(resolve => setImmediate(resolve));
+    if (step === 9) assert.equal(el('progress').value, 10);
+  }
+  t.mock.timers.tick(1);
+  await flash;
+  assert.ok(Date.now() - start < 30000);
+  assert.equal(el('progress').value, 69);
+  assert.match(el('result').textContent, /Simulated firmware update completed successfully/);
+  assert.equal(el('demoBanner').hidden, false);
+  assert.equal(serialAccess, 0);
+  assert.equal(requests, 0);
 });

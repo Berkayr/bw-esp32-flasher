@@ -19,6 +19,10 @@ Do not upload firmware binaries. Use private reporting for security vulnerabilit
 
 ## Expected and actual result
 
+## Diagnostic report
+
+Paste the text from **Copy diagnostic report** on the PC or phone page. The report omits serial numbers, UID and Wi-Fi credentials.
+
 ## Redacted logs
 
 Include text logs with all serial numbers and other private identifiers removed.

@@ -41,7 +41,8 @@ def device(tmp_path, monkeypatch):
     wlan.IF_AP = 1
     monkeypatch.setitem(sys.modules, 'network', types.SimpleNamespace(WLAN=wlan))
     monkeypatch.setitem(sys.modules, 'time', types.SimpleNamespace(sleep_ms=lambda ms: None))
-    bw = types.SimpleNamespace(Firmware=lambda path: types.SimpleNamespace(model_id='FAKE'), KEEP_PIN=17)
+    bw = types.SimpleNamespace(Firmware=lambda path: types.SimpleNamespace(model_id='FAKE'),
+                               TX_PIN=5, RX_PIN=16, KEEP_PIN=17)
     monkeypatch.setitem(sys.modules, 'bwflash', bw)
     monkeypatch.setitem(sys.modules, 'leqiflash', bw)
     state = dict(family='Brightway', battery={'battery_percent': 80}, fail_read=False)
@@ -139,7 +140,8 @@ def test_usb_reads_wifi_credentials_without_starting_ap(programs, device, monkey
     credentials = {'ssid': 'bw-flasher-TEST', 'password': 'ABCDEFGHJKLMNPQR'}
     monkeypatch.setattr(webui, 'wifi_credentials', lambda: credentials)
     exec(programs['wifi'], {})
-    assert json.loads(capsys.readouterr().out.strip()[3:]) == credentials
+    result = json.loads(capsys.readouterr().out.strip()[3:])
+    assert result == {**credentials, 'micropython': list(sys.implementation.version[:3]), 'pins': [5, 16, 17]}
     assert device[1] == [('radio', False)]
 
 

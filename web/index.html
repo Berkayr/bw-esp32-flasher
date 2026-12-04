@@ -3,12 +3,13 @@
 <meta name="referrer" content="no-referrer"><title>ESP32 scooter flasher · USB</title>
 <link rel="icon" href="data:,">
 <link rel="stylesheet" href="style.css">
-<script type="module" src="https://unpkg.com/esp-web-tools@10.5.2/dist/web/install-button.js?module"></script>
 <script type="module" src="app.js"></script></head>
-<body><main><h1>ESP32 scooter flasher</h1><p>Computer · USB · keep power connected</p>
+<body><main><p id="demoBanner" hidden>DEMO · No hardware</p>
+<h1>ESP32 scooter flasher</h1><p id="pageMode">Computer · USB · keep power connected</p>
+<p id="demoLink"><a href="?demo=1">Try without hardware</a></p>
 <p id="unsupported" class="warn" role="alert" hidden>Web Serial is not supported here. Use Chrome or Edge on a computer with HTTPS (or localhost), or use the phone Wi-Fi mode after installing the board.</p>
 <p id="status" role="status" aria-live="polite">Install once, then connect your ESP32.</p>
-<section><h2>1. Install the ESP32 (once)</h2>
+<section id="installSection" hidden><h2>1. Install the ESP32 (once)</h2>
 <p>Use a classic ESP32-WROOM-32 with exactly 4 MiB flash, a USB data cable and Chrome/Edge on a computer. C3/S2/S3 and other flash sizes are not supported by this image.</p>
 <p>Disconnect the controller wires during installation. Installation replaces the ESP32 software and files. Choose erase when prompted. This installs the flasher on the ESP32; it does not flash the scooter.</p>
 <esp-web-install-button id="installer" manifest="manifest.json"><button slot="activate" id="install">Install ESP32 flasher</button><span slot="unsupported">Installer requires desktop Chrome/Edge.</span></esp-web-install-button>
@@ -16,10 +17,10 @@
 <p>If no USB port appears, try a data cable and the USB chip vendor's driver:
 <a href="https://www.silabs.com/developers/usb-to-uart-bridge-vcp-drivers" target="_blank" rel="noopener noreferrer">CP210x (Silicon Labs)</a> or
 <a href="https://www.wch-ic.com/downloads/CH341SER_EXE.html" target="_blank" rel="noopener noreferrer">CH340 (WCH, Windows)</a>. On Linux, ensure your user has serial-port permission.</p></section>
-<section><h2>2. Connect over USB</h2><p>After installation, close the installer dialog to release its serial port. Connect below and select the same USB port. An installed board can skip step 1.</p>
+<section><h2 id="connectHeading">2. Connect over USB</h2><p id="connectIntro">After installation, close the installer dialog to release its serial port. Connect below and select the same USB port. An installed board can skip step 1.</p>
 <p id="wifi" role="status" aria-live="polite"></p>
 <button id="connect">Connect ESP32</button><button id="disconnect" disabled>Disconnect USB</button>
-<p>Connecting interrupts the phone web server and turns Wi-Fi off for clean scooter communication. Do not connect while any flash is running. Disconnect releases USB; press ESP32 RESET afterwards to restore phone Wi-Fi mode.</p></section>
+<p id="connectionNote">Connecting interrupts the phone web server and turns Wi-Fi off for clean scooter communication. Do not connect while any flash is running. Disconnect releases USB; press ESP32 RESET afterwards to restore phone Wi-Fi mode.</p></section>
 <section><h2>3. Wire the controller</h2><p>Disconnect the dashboard. With USB connected, switch the scooter on and connect verified ground first.</p>
 <table><tr><th>ESC wire</th><th>ESP32</th><th>Our cable colour</th></tr>
 <tr><td>GND</td><td>GND</td><td>Black</td></tr><tr><td>ESC RX</td><td id="txPin">GPIO5 (TX)</td><td>Yellow</td></tr>
@@ -46,7 +47,7 @@
 <pre id="liveData">No readings yet.</pre><pre id="deviceData"></pre>
 <label><input id="showSerials" type="checkbox">Show private serial numbers and UID</label><pre id="serials" class="private" hidden></pre></section>
 <section><h2>6. Upload and flash</h2><label for="file">Raw patched .bin for your exact scooter (4 KiB–512 KiB)</label><input id="file" type="file" accept=".bin,application/octet-stream">
-<button id="upload">Upload and inspect</button><p id="image">No validated image.</p>
+<button id="upload">Upload and inspect</button><button id="demoSample" hidden>Use sample .bin</button><p id="image">No validated image.</p>
 <p class="warn">A wrong image or lost power can brick the controller. Keep the stock image. Do not move wires, press the scooter's power button, close this tab or disconnect either power supply during flashing.</p>
 <button id="review">Review flash</button><div id="confirmBox" hidden><p id="reviewText"></p>
 <label><input id="agree" type="checkbox">I checked the model ID and image compatibility, and both power supplies are stable.</label>
@@ -55,6 +56,9 @@
 <progress id="progress" max="1" value="0" aria-label="Upload or flash progress"></progress><p id="packets">No transfer running.</p>
 <pre id="result" role="status" aria-live="polite"></pre><pre id="error" class="error" role="alert"></pre>
 <p><small>Flashing takes about 4 minutes on the tested Xiaomi 5. Packet N/N still requires finalization. Wait for the final success message. If USB disconnects, keep power on and wait at least 10 minutes before reconnecting: the board may continue flashing. Never reset a running flash.</small></p></section>
+<button id="copyReport" type="button">Copy diagnostic report</button>
+<p id="reportStatus" role="status"></p>
+<textarea id="reportText" aria-label="Diagnostic report" rows="8" readonly hidden></textarea>
 <p>Serial numbers stay in this tab's memory, hidden until requested. They are never logged, stored or sent to a server. The installer loads ESP Web Tools from a pinned CDN version; controller operations use only USB.</p>
 <footer><p>Based on <a href="https://github.com/scooterteam/bw-flasher">bw-flasher by ScooterTeam</a> · <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a> · Unofficial, use at your own risk</p><p>Modified: ported to MicroPython by Berkayr, 2026. <a href="firmware/NOTICE.txt">Installer licences and notices</a></p></footer>
 </main></body></html>

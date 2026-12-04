@@ -5,6 +5,7 @@ import binascii
 import gc
 import json
 import os
+import sys
 import time
 import _thread
 
@@ -22,10 +23,40 @@ IMAGE_PATH = 'webui-fw.bin'
 PAGE_PATH = 'webui.html'
 RADIO_OFF_DELAY = 1.5  # seconds: lets the flash request's reply reach the phone first
 SAFE_PINS = (4, 5, 13, 14, 16, 17, 18, 19, 21, 22, 23, 25, 26, 27, 32, 33)
-ROUTES = {'/': 'GET', '/api/status': 'GET', '/api/upload': 'POST',
+ROUTES = {'/': 'GET', '/api/status': 'GET', '/api/report': 'GET', '/api/upload': 'POST',
           '/api/info': 'POST', '/api/review': 'POST', '/api/flash': 'POST', '/api/probe': 'POST',
           '/api/data': 'POST', '/api/battery': 'POST', '/api/light': 'POST',
           '/api/light_off': 'POST'}
+APP_VERSION = '0.1.0'
+REPORT_ERRORS = (
+    ('connect: replies differ', 'connect', 'Controller replies did not match.'),
+    ('connect/UID:', 'connect/UID', 'Controller UID read failed.'),
+    ('connect/UART:', 'connect/UART', 'Controller UART connection failed.'),
+    ('version/get_ver:', 'version/get_ver', 'Controller version read failed.'),
+    ('info/DeviceInfo:', 'info/DeviceInfo', 'LEQI device information read failed.'),
+    ('handshake/rd_info:', 'handshake/rd_info', 'Controller handshake failed.'),
+    ('handshake/ble_rand:', 'handshake/ble_rand', 'Controller handshake failed.'),
+    ('handshake/mcu_rand:', 'handshake/mcu_rand', 'Controller handshake failed.'),
+    ('handshake/mcu_key:', 'handshake/mcu_key', 'Controller handshake failed.'),
+    ('BLE_KEY does not match', 'handshake/ble_rand', 'Firmware key mismatch.'),
+    ('start/update:', 'start/update', 'LEQI update could not start.'),
+    ('transfer', 'transfer', 'Firmware transfer failed.'),
+    ('verify/dfu_verify:', 'dfu_verify', 'Controller verification failed.'),
+    ('activate/dfu_active:', 'dfu_active', 'Controller activation failed.'),
+    ('finalize/end:', 'finalize/end', 'LEQI update could not finalize.'),
+    ('preflight:', 'preflight', 'Firmware preflight failed.'),
+    ('Battery below ', 'battery', 'Battery guard blocked flashing.'),
+    ('Battery could not be read:', 'battery', 'Battery guard blocked flashing.'),
+)
+
+
+def report_error(error, job):
+    if not error:
+        return '-', '-'
+    for prefix, stage, message in REPORT_ERRORS:
+        if error.startswith(prefix):
+            return stage, message
+    return job or '-', 'Operation failed; see the error on the device.'
 
 
 class HTTPError(Exception):
@@ -133,7 +164,8 @@ class Jobs:
         self.mutex = _thread.allocate_lock()
         self.state = dict(busy=False, job=None, done=0, total=0, image=None,
                           info=None, data=None, confirmation=None, battery_warning=None,
-                          error=None, result=None)
+                          error=None, result=None, report_family=None, replies_match=None,
+                          battery_percent=None, battery_override=False)
 
     def update(self, **values):
         with self.mutex:
@@ -151,8 +183,44 @@ class Jobs:
         self.acquire()
         self.begin(name)
 
-    def begin(self, name):
-        self.update(busy=True, job=name, done=0, total=0, error=None, result=None)
+    def begin(self, name, **details):
+        self.update(busy=True, job=name, done=0, total=0, error=None, result=None, **details)
+
+    def report(self):
+        state = self.snapshot()
+        info, data = state['info'] or {}, state['data'] or {}
+        job = state['job']
+        stage, error = report_error(state['error'], job)
+        family = state['report_family'] or info.get('family') or 'Unavailable'
+        version = info.get('version') if info.get('family') == family else None
+        if not version and family == 'Brightway':
+            version = data.get('esc_version')
+        # Controller-supplied strings and failed frame payloads may contain identifiers.
+        if not (isinstance(version, str) and 1 <= len(version) <= (12 if family == 'LEQI' else 4) and
+                all('0' <= c <= '9' for c in version)):
+            version = 'Unavailable'
+        battery = state['battery_percent']
+        event = data.get('event') if family == 'Brightway' else None
+        matched = state['replies_match']
+        runtime = '.'.join(str(part) for part in sys.implementation.version[:3]) if sys.implementation.name == 'micropython' else 'Unavailable'
+        return '\n'.join((
+            'bw-esp32-flasher diagnostic report',
+            'Application: ' + APP_VERSION,
+            'MicroPython: ' + runtime,
+            'Mode: Phone Wi-Fi',
+            'Controller family: ' + family,
+            'Last operation: ' + (job or '-'),
+            'Stage: ' + stage,
+            'Error: ' + error,
+            'Packet: %d/%d' % (state['done'], state['total']),
+            'Connection replies matched: ' + ('Yes' if matched is True else 'No' if matched is False else 'Unavailable'),
+            'ESC version: ' + version,
+            'Battery percent: ' + (str(battery) if family == 'Brightway' and type(battery) is int and 0 <= battery <= 100 else 'Unavailable'),
+            'Event code: ' + (str(event) if type(event) is int and 0 <= event <= 255 else 'Unavailable'),
+            'Failed frame bytes: Withheld for privacy',
+            'GPIO (TX/RX/keep-alive): %s/%s/%s' % (bwflash.TX_PIN, bwflash.RX_PIN, bwflash.KEEP_PIN),
+            'Battery override: ' + ('Yes' if state['battery_override'] else 'No'),
+        ))
 
     def release(self):
         self.update(busy=False)
@@ -211,18 +279,19 @@ class Jobs:
                 break
             values = again
         else:
+            self.update(replies_match=False)
             raise bwflash.FlashError('connect: replies differ between reads; check wiring and try again')
         result = dict(family=family, uid=None, version=None)
         if family == 'Brightway':
             result.update(uid=binascii.hexlify(values[0]).decode(), version=values[1])
         else:
             result.update(version=values[0], region=values[1])
-        self.update(info=result)
+        self.update(info=result, replies_match=True)
         return 'Connection checked (read-only).'
 
     def data(self, full=False):
         previous = self.snapshot()['data'] or {}
-        self.update(data=None)
+        self.update(data=None, battery_percent=None)
         values = telemetry.read_status()
         if full:
             values.update(telemetry.read_info())
@@ -233,7 +302,7 @@ class Jobs:
                         'battery_serial', 'esc_serial', 'scooter_serial', 'unavailable'):
                 if key in previous:
                     values[key] = previous[key]
-        self.update(data=values)
+        self.update(data=values, battery_percent=values.get('battery_percent'))
         return 'Data refreshed (Xiaomi 5 verified; other Brightway models unverified).'
 
     def battery(self):
@@ -242,7 +311,8 @@ class Jobs:
             values = telemetry.read_status()
         except OSError:
             values = {}
-        self.update(battery_warning=telemetry.battery_warning(values))
+        self.update(battery_warning=telemetry.battery_warning(values),
+                    battery_percent=values.get('battery_percent'))
         return 'Battery checked for flash review.'
 
     def review(self, family, confirmation):
@@ -298,6 +368,8 @@ class WebUI:
             data['token'] = self.token
             data['pins'] = [bwflash.TX_PIN, bwflash.RX_PIN, bwflash.KEEP_PIN]
             return 200, data
+        if path == '/api/report':
+            return 200, {'report': self.jobs.report()}
         if headers.get('origin', 'http://' + IP) not in ('http://' + IP, 'http://' + IP + ':80'):
             raise HTTPError(403, 'Unexpected Origin')
         if headers.get('x-flasher-token') != self.token:
@@ -380,9 +452,16 @@ class WebUI:
                     raise HTTPError(400, 'Choose 1 to 6 distinct safe GPIOs: ' + str(SAFE_PINS))
                 function, args = self.jobs.probe, (tuple(pins),)
             # Validate under the gate before clearing the previous result or consuming approval.
-            self.jobs.begin(path.rsplit('/', 1)[1])
+            details = {}
+            if path in ('/api/info', '/api/data', '/api/light', '/api/battery'):
+                details['report_family'] = data['family']
+            elif path in ('/api/review', '/api/flash'):
+                details['report_family'] = image['family']
+            if path == '/api/flash':
+                details['battery_override'] = image['family'] == 'Brightway' and args[1]
+            self.jobs.begin(path.rsplit('/', 1)[1], **details)
             if path in ('/api/info', '/api/probe'):
-                self.jobs.update(info=None, confirmation=None)
+                self.jobs.update(info=None, confirmation=None, replies_match=None)
             elif path in ('/api/review', '/api/flash'):
                 self.jobs.update(confirmation=None)
             owned = False
