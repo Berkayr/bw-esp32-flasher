@@ -162,6 +162,7 @@ class Jobs:
     def __init__(self):
         self.gate = _thread.allocate_lock()
         self.mutex = _thread.allocate_lock()
+        self.worker = False
         self.state = dict(busy=False, job=None, done=0, total=0, image=None,
                           info=None, data=None, confirmation=None, battery_warning=None,
                           error=None, result=None, report_family=None, replies_match=None,
@@ -230,9 +231,11 @@ class Jobs:
         self.update(done=done, total=total)
 
     def start_owned(self, function, args=()):
+        self.worker = True
         try:
             _thread.start_new_thread(self._work, (function, args))
         except Exception as exc:
+            self.worker = False
             self.update(error=str(exc), result='Job could not start')
             self.release()
             raise
@@ -244,6 +247,7 @@ class Jobs:
             self.update(error=str(exc), result='Failed; read the error before retrying')
         finally:
             gc.collect()
+            self.worker = False
             self.release()
 
     def validate(self, image_id):
@@ -352,9 +356,18 @@ class Jobs:
                 Pin(bwflash.KEEP_PIN, Pin.OUT, value=1)
 
 
+jobs = None
+
+
+def active_job():
+    # USB programs ask this: Ctrl-C stops the web server but not the thread talking to the ESC.
+    return jobs.snapshot()['job'] if jobs and jobs.worker else None
+
+
 class WebUI:
     def __init__(self):
-        self.jobs = Jobs()
+        global jobs
+        self.jobs = jobs = Jobs()
         self.token = binascii.hexlify(os.urandom(16)).decode()
         self.clients = 0
         self.light_stop = False

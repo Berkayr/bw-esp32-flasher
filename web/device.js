@@ -1,6 +1,11 @@
 // Fixed MicroPython programs. Only validated enums, booleans and integers enter code.
 export const SAFE_PINS = [4, 5, 13, 14, 16, 17, 18, 19, 21, 22, 23, 25, 26, 27, 32, 33];
-const prefix = `import network, time, json, bwflash, flasher, telemetry, binascii, os
+// A phone operation survives the Ctrl-C that opens USB; two writers on one UART can brick the ESC.
+const guard = `import sys
+active=getattr(sys.modules.get('webui'),'active_job',None)
+if active and active(): raise OSError('A phone Wi-Fi operation ('+active()+') is still running. Keep power connected, wait until it ends (a flash takes about 4 minutes), then try again.')
+`;
+const prefix = guard + `import network, time, json, bwflash, flasher, telemetry, binascii, os
 network.WLAN(network.WLAN.IF_AP).active(False)
 time.sleep_ms(300)
 `;
@@ -9,7 +14,7 @@ function moduleFor(family) {
   if (!['Brightway', 'LEQI'].includes(family)) throw Error('Unknown controller family');
   return family === 'Brightway' ? 'bwflash' : 'leqiflash';
 }
-export const wifiCode = () => `import network, json, sys, webui, bwflash
+export const wifiCode = () => guard + `import network, json, webui, bwflash
 network.WLAN(network.WLAN.IF_AP).active(False)
 d=webui.wifi_credentials()
 d.update(micropython=list(sys.implementation.version[:3]), pins=[bwflash.TX_PIN,bwflash.RX_PIN,bwflash.KEEP_PIN])

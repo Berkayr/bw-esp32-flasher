@@ -4,6 +4,10 @@ Changes follow [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Fixed
+
+- The computer page refuses controller operations while an operation started from the phone is still running on the board. Before, connecting USB during a phone flash let both write to the controller at once.
+
 ### Changed
 
 - Shortened the README and moved setup, wiring and protocol details into linked guides.
