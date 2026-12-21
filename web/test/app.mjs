@@ -11,6 +11,7 @@ const script = readFileSync(new URL('../app.js', import.meta.url), 'utf8')
 
 function page(overrides = {}) {
   const elements = new Map();
+  let tick;
   function el(id) {
     if (!elements.has(id)) elements.set(id, {
       checked: false, value: id === 'family' ? 'Brightway' : '', focus() {}, select() {},
@@ -21,10 +22,10 @@ function page(overrides = {}) {
     createElement: () => ({}), head: {append() {}}};
   runInNewContext(script, {
     document, window: {isSecureContext: true, addEventListener() {}}, URLSearchParams, Uint8Array,
-    setInterval() {}, RawRepl, crc32, parseProgress, FakeRepl, ...device,
+    setInterval(callback) { tick = callback; }, RawRepl, crc32, parseProgress, FakeRepl, ...device,
     fetch: async () => ({ok: false}), ...overrides,
   });
-  return {el, document};
+  return {el, document, tick: () => tick()};
 }
 
 test('USB page can reconnect after a failed raw exit closes the port', async () => {
@@ -173,4 +174,20 @@ test('demo completes the controller workflow without any serial access or instal
   assert.equal(el('demoBanner').hidden, false);
   assert.equal(serialAccess, 0);
   assert.equal(requests, 0);
+});
+
+test('desktop auto-refresh keeps the error of another operation on screen', async () => {
+  const {el, tick} = page({navigator: {userAgent: 'Desktop'}, window: {
+    isSecureContext: true, addEventListener() {}, location: {search: '?demo=1'}}});
+  await el('connect').onclick();
+  el('autoRefresh').checked = true;
+  el('file').files = [];
+  await el('upload').onclick();
+  assert.match(el('error').textContent, /4 KiB/);
+  tick();
+  await new Promise(resolve => setTimeout(resolve, 50));
+  assert.match(el('error').textContent, /4 KiB/);
+  assert.equal(el('refreshPaused').hidden, false);
+  await el('refresh').onclick();
+  assert.equal(el('error').textContent, '');
 });

@@ -16,8 +16,10 @@ function clearReview() {
   el('confirmBox').hidden = true;
   el('agree').checked = el('batteryOverride').checked = false;
 }
+const unreadError = () => !!error && operation !== 'data';
 function controls() {
   const idle = ready();
+  el('refreshPaused').hidden = !idle || !el('autoRefresh').checked || !unreadError();
   for (const id of ['check', 'upload', 'probe', 'family', 'file', 'pins', 'probeSafe']) el(id).disabled = !idle;
   for (const id of ['light', 'refresh', 'autoRefresh']) el(id).disabled = !idle || family() !== 'Brightway';
   el('lightOff').disabled = !lightOn;
@@ -126,6 +128,7 @@ async function readData(full) {
 }
 el('refresh').onclick = () => job('data', 'Reading data', () => readData(true));
 el('showSerials').onchange = renderData;
+el('autoRefresh').onchange = controls;
 el('family').onchange = () => {
   info = null; data = {}; repliesMatch = null; clearReview(); el('showSerials').checked = false;
   el('device').textContent = 'Check connection for the selected family.'; renderData(); controls();
@@ -201,7 +204,7 @@ el('copyReport').onclick = async () => {
   }
 };
 setInterval(() => {
-  if (ready() && !reviewing && el('autoRefresh').checked && family() === 'Brightway') job('data', 'Reading live data', () => readData(false));
+  if (ready() && !reviewing && !unreadError() && el('autoRefresh').checked && family() === 'Brightway') job('data', 'Reading live data', () => readData(false));
 }, 2000);
 window.addEventListener('beforeunload', event => { if (busy) { event.preventDefault(); event.returnValue = ''; } });
 if (supported) navigator.serial.addEventListener('disconnect', event => {

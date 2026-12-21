@@ -27,7 +27,7 @@ async function flush() {
 }
 
 function page(handle, navigator) {
-  let now = 0, sequence = 0;
+  let now = 0, sequence = 0, tick;
   const timers = new Map(), elements = new Map(), requests = [];
   function el(id) {
     if (!elements.has(id)) elements.set(id, {
@@ -49,7 +49,7 @@ function page(handle, navigator) {
       return sequence;
     },
     clearTimeout: id => timers.delete(id),
-    setInterval: () => {},
+    setInterval: callback => { tick = callback; },
   });
 
   async function advance(ms) {
@@ -70,7 +70,7 @@ function page(handle, navigator) {
   function visibleText() {
     return [...elements.values()].filter(item => !item.hidden).map(item => item.textContent).join('\n');
   }
-  return {el, advance, visibleText, requests};
+  return {el, advance, visibleText, requests, tick: () => tick()};
 }
 
 test('phone report copies only the report endpoint text and falls back when clipboard is blocked', async () => {
@@ -301,4 +301,39 @@ test('review stays disabled after switching to a family that has not been checke
   assert.equal(ui.el('review').disabled, true);
   await ui.advance(1200);
   assert.equal(ui.el('review').disabled, true);
+});
+
+test('auto-refresh keeps results and errors of other operations on screen', async () => {
+  for (const [last, refreshes] of [
+    [{job: 'flash', result: 'Brightway: verify OK; firmware update completed.'}, false],
+    [{job: 'flash', error: 'verify/dfu_verify: no reply', result: 'Failed; read the error before retrying'}, false],
+    [{job: 'probe', result: ['GPIO16: data']}, false],
+    [{job: 'light', error: 'no reply'}, false],
+    [{job: 'info', result: 'Connection checked (read-only).'}, true],
+    [{job: 'data', error: 'no reply'}, true],
+    [{job: null}, true],
+  ]) {
+    const {el, advance, requests, tick} = page(async () => response({...board, ...last}));
+    await advance(0);
+    await flush();
+    el('autoRefresh').checked = true;
+    el('autoRefresh').onchange();
+    tick();
+    await flush();
+    assert.equal(requests.some(({url}) => url === '/api/data'), refreshes, JSON.stringify(last));
+    assert.equal(el('refreshPaused').hidden, refreshes, JSON.stringify(last));
+  }
+});
+
+test('auto-refresh keeps the file size warning on screen', async () => {
+  const {el, advance, requests, tick} = page(async () => response(board));
+  await advance(0);
+  await flush();
+  el('autoRefresh').checked = true;
+  el('file').files = [];
+  await el('upload').onclick();
+  tick();
+  await flush();
+  assert.match(el('error').textContent, /4 KiB/);
+  assert.equal(requests.some(({url}) => url === '/api/data'), false);
 });

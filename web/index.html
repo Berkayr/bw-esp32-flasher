@@ -43,6 +43,7 @@
 <button id="light">Light on</button><button id="lightOff" disabled>Light off</button><small>Brightway only. Tail light should turn on and stay on until you press Light off, and turns off by itself after 60 s if you forget; throttle and brake are fixed at zero.</small></section>
 <section><h2>5. Data</h2><p id="dataSupport">Verified on Xiaomi 5 / Brightway ESC 0015 only. Other models unverified. Data and light test are not supported for LEQI.</p>
 <button id="refresh">Refresh data and device information</button><label><input id="autoRefresh" type="checkbox">Auto-refresh live data every 2 seconds while idle</label>
+<p id="refreshPaused" class="warn" hidden>Auto-refresh is paused so the last error stays on screen. Press Refresh data and device information to resume.</p>
 <div id="batteryGauge" aria-live="polite">— %</div><meter id="batteryMeter" min="0" max="100" value="0" aria-label="Battery percent" hidden></meter>
 <pre id="liveData">No readings yet.</pre><pre id="deviceData"></pre>
 <label><input id="showSerials" type="checkbox">Show private serial numbers and UID</label><pre id="serials" class="private" hidden></pre></section>
