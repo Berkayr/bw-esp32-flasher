@@ -10,6 +10,7 @@ Changes follow [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Live data auto-refresh no longer clears flash and probe results or the errors of other operations on the phone page, or errors on the computer page. It pauses until you refresh by hand.
 - The computer page no longer waits forever when a USB serial write stalls; it reports the stall and lets you disconnect.
 - The computer page waits long enough for a LEQI update from a silent controller to finish. Before, it gave up after 10 minutes while the board was still sending.
+- A failure while restarting Wi-Fi after a phone flash no longer replaces the flash result or the flash error.
 
 ### Changed
 

@@ -331,6 +331,7 @@ class Jobs:
         # The radio corrupts UART traffic, so the AP is off for the whole flash.
         time.sleep(RADIO_OFF_DELAY)
         radio(False)
+        radio_warning = None
         try:
             if family == 'Brightway':
                 self.battery()
@@ -339,10 +340,18 @@ class Jobs:
                     raise bwflash.FlashError(warning + '. Review flash and check the override box.')
             warning = self.module(family).flash(IMAGE_PATH, progress=self.progress)
         finally:
-            radio(True)
+            # A failed AP restart must not replace the flash outcome.
+            try:
+                radio(True)
+            except Exception as exc:
+                radio_warning = 'Wi-Fi did not restart cleanly: %s' % exc
+                print(radio_warning)
         result = ('Brightway: verify OK; firmware update completed.' if family == 'Brightway'
                   else 'LEQI firmware update completed (no separate verify command).')
-        return result + (' ' + warning if warning else '')
+        for extra in (warning, radio_warning):
+            if extra:
+                result += ' ' + extra
+        return result
 
     def probe(self, pins):
         import probe

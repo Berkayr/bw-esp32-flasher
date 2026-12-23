@@ -806,3 +806,22 @@ def test_flash_status_keeps_success_and_version_warning(ui, monkeypatch):
     state = settled(ui.jobs)
     assert 'verify OK' in state['result'] and warning in state['result']
     assert state['error'] is None
+
+
+@pytest.mark.parametrize('fails', [False, True])
+def test_radio_restart_failure_keeps_the_flash_outcome(ui, monkeypatch, fails):
+    monkeypatch.setattr(webui, 'RADIO_OFF_DELAY', 0)
+    def radio(on):
+        if on:
+            raise OSError('AP restart failed')
+    def flash(path, progress):
+        if fails:
+            raise bwflash.FlashError('transfer packet 1: CRC rejected')
+    monkeypatch.setattr(webui, 'radio', radio)
+    monkeypatch.setattr(bwflash, 'flash', flash)
+    if fails:
+        with pytest.raises(bwflash.FlashError, match='CRC rejected'):
+            ui.jobs.flash('Brightway')
+    else:
+        result = ui.jobs.flash('Brightway')
+        assert 'update completed' in result and 'AP restart failed' in result
