@@ -191,3 +191,40 @@ test('desktop auto-refresh keeps the error of another operation on screen', asyn
   await el('refresh').onclick();
   assert.equal(el('error').textContent, '');
 });
+
+async function usbTimeouts(family) {
+  const timeouts = {};
+  const {el} = page({
+    navigator: {userAgent: 'Desktop', serial: {addEventListener() {}, requestPort() {}}},
+    RawRepl: class {
+      async open() { this.raw = true; }
+      async writeFile() {}
+      async exec(code, {timeout} = {}) {
+        if (code === device.wifiCode()) return '## {}';
+        if (code === device.infoCode(family)) {
+          timeouts.info = timeout;
+          return '## ' + JSON.stringify({family, version: '0015'});
+        }
+        if (code === device.inspectCode()) return '## ' + JSON.stringify({family, size: 4096});
+        if (code === device.batteryCode()) return '## {"warning":null,"percent":80}';
+        timeouts.flash = timeout;
+        return '## "done"';
+      }
+    },
+  });
+  el('family').value = family;
+  await el('connect').onclick();
+  await el('check').onclick();
+  el('file').files = [{name: 'a.bin', size: 4096, arrayBuffer: async () => new ArrayBuffer(4096)}];
+  await el('upload').onclick();
+  await el('review').onclick();
+  el('agree').checked = true;
+  await el('flash').onclick();
+  return timeouts;
+}
+
+test('USB flash of a LEQI image outlasts the slowest board-side transfer', async () => {
+  // 512 chunks, each with a 2 s reply window plus pacing.
+  assert.ok((await usbTimeouts('LEQI')).flash > 512 * 2100);
+  assert.equal((await usbTimeouts('Brightway')).flash, 600000);
+});

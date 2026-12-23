@@ -173,7 +173,9 @@ el('flash').onclick = () => {
   return job('flash', demo ? 'Simulating firmware update' : 'Flashing controller — do not interrupt', async () => {
     override = image.family === 'Brightway' && el('batteryOverride').checked;
     clearReview(); el('result').textContent = ''; progress(0, 1, 'Packet');
-    el('result').textContent = await execute(code, {timeout: 600000, onLine: line => {
+    // LEQI waits about 2 s for each of up to 512 chunks, so a silent controller takes about 18 minutes.
+    const timeout = image.family === 'LEQI' ? 1500000 : 600000;
+    el('result').textContent = await execute(code, {timeout, onLine: line => {
       const update = parseProgress(line);
       if (update) {
         packet = update;

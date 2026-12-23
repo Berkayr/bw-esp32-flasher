@@ -9,6 +9,7 @@ Changes follow [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - The computer page refuses controller operations while an operation started from the phone is still running on the board. Before, connecting USB during a phone flash let both write to the controller at once.
 - Live data auto-refresh no longer clears flash and probe results or the errors of other operations on the phone page, or errors on the computer page. It pauses until you refresh by hand.
 - The computer page no longer waits forever when a USB serial write stalls; it reports the stall and lets you disconnect.
+- The computer page waits long enough for a LEQI update from a silent controller to finish. Before, it gave up after 10 minutes while the board was still sending.
 
 ### Changed
 
