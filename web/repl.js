@@ -30,6 +30,8 @@ export class RawRepl {
     this.closed = true;
     this.commandSent = false;
     this.pokePending = false;
+    this.writeTimeout = 5000;
+    this.closeTimeout = 5000;
   }
 
   async open() {
@@ -68,7 +70,32 @@ export class RawRepl {
     finally { this.wake?.(); }
   }
 
-  async _send(value) { await this.writer.write(encode(value)); }
+  async _bounded(promise, ms, message) {
+    let timer;
+    try {
+      return await Promise.race([promise, new Promise((_, reject) => {
+        timer = setTimeout(() => reject(Error(message)), ms);
+      })]);
+    } finally { clearTimeout(timer); }
+  }
+
+  // A stalled serial write never settles by itself, and no reply deadline covers it.
+  async _write(bytes) {
+    const stalled = 'USB write stalled. Keep power connected: a flash may still be running. Disconnect this page and wait before reconnecting.';
+    try {
+      await this._bounded(this.writer.write(bytes), this.writeTimeout, stalled);
+    } catch (e) {
+      if (e.message === stalled) {
+        this.raw = false;
+        this.fault = e;
+        this.stalled = true;
+        this.wake?.();
+      }
+      throw e;
+    }
+  }
+
+  async _send(value) { await this._write(encode(value)); }
 
   async _until(marker, deadline, consume) {
     let collected = '';
@@ -119,7 +146,7 @@ export class RawRepl {
     const bytes = encode(code);
     // Match mpremote's pacing; ESP32's normal raw REPL has a small input buffer.
     for (let i = 0; i < bytes.length; i += 256) {
-      await this.writer.write(bytes.slice(i, i + 256));
+      await this._write(bytes.slice(i, i + 256));
       await pause(10);
     }
     await this._send('\x04');
@@ -193,10 +220,13 @@ export class RawRepl {
         await this.reader?.cancel();
         await this.pump;
       } finally {
+        // Not awaited: abort settles only after the stalled write does.
+        if (this.stalled) this.writer?.abort().catch(() => {});
         this.reader?.releaseLock();
         this.writer?.releaseLock();
         this.reader = this.writer = null;
-        await this.port.close();
+        await this._bounded(this.port.close(), this.closeTimeout,
+          'The serial port did not close. Keep power connected, wait, then reload this page.');
         this.closed = true;
       }
     }

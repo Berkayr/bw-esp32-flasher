@@ -137,3 +137,26 @@ test('Light off during command upload sends newline only after Ctrl-D', async ()
   assert.equal(port.writes.indexOf('\n'), eof + 1);
   await repl.close();
 });
+
+for (const [name, stall] of [['command source', value => value.startsWith('x')], ['Ctrl-D', value => value === '\x04']]) {
+  test(`a stalled ${name} write fails instead of hanging, and the port can be closed`, async () => {
+    const {port, repl} = await connect();
+    repl.writeTimeout = repl.closeTimeout = 25;
+    const write = repl.writer.write.bind(repl.writer), sent = [];
+    repl.writer.write = bytes => {
+      const value = new TextDecoder().decode(bytes);
+      sent.push(value);
+      return stall(value) ? new Promise(() => {}) : write(bytes);
+    };
+    const result = await Promise.race([
+      repl.exec('x'.repeat(10)).then(() => 'resolved', error => error.message),
+      new Promise(resolve => setTimeout(resolve, 1000, 'hung')),
+    ]);
+    assert.match(result, /write stalled/);
+    await assert.rejects(repl.exec('again'), /write stalled/);
+    await repl.close();
+    assert.ok(port.closed);
+    assert.equal(port.writable.locked, false);
+    assert.ok(!sent.some(value => value.includes('\x03') || value === '\r\x02'));
+  });
+}

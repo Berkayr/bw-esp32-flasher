@@ -119,7 +119,8 @@ el('light').onclick = () => job('light', demo ? 'Simulated tail light on' : 'Tai
   try { el('result').textContent = await execute(lightCode(), {timeout: 70000}); }
   finally { lightOn = false; }
 });
-el('lightOff').onclick = () => repl?.poke();
+// A failed write is reported by the pending light command.
+el('lightOff').onclick = async () => { try { await repl?.poke(); } catch {} };
 async function readData(full) {
   const saved = Object.fromEntries(Object.entries(data).filter(([key]) =>
     !['battery_percent', 'voltage', 'battery_temperature', 'esc_temperature', 'event'].includes(key)));
