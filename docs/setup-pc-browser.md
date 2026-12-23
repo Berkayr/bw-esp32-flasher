@@ -31,7 +31,7 @@ The hosted flow needs no Python, mpremote or app installation; local preview use
    requires the same explicit risk override as the phone page. LEQI telemetry is unsupported.
 5. Keep the tab and both power supplies connected until final success. Packet N/N still
    requires finalization. On timeout or USB loss, the board may continue: keep power on,
-   wait at least 10 minutes before reconnecting, and inspect the controller before retrying.
+   wait at least 10 minutes (20 for LEQI) before reconnecting, and inspect the controller before retrying.
    **Never connect another client, reset, reinstall or interrupt during a flash.**
 
 Firefox, Safari and mobile browsers show guidance to desktop Chrome/Edge or phone Wi-Fi mode.
