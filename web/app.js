@@ -98,9 +98,11 @@ el('check').onclick = () => job('info', 'Checking controller', async () => {
   info = null; repliesMatch = null; clearReview();
   el('device').textContent = 'Reading controller…';
   const code = infoCode(family());
-  let previous = await execute(code);
+  // A silent Brightway line takes over 20 s to report its wiring error; allow for both retry loops.
+  const read = () => execute(code, {timeout: 60000});
+  let previous = await read();
   for (let attempt = 0; attempt < 3; attempt++) {
-    const current = await execute(code);
+    const current = await read();
     if (['family', 'uid', 'version', 'region'].every(key => previous[key] === current[key])) {
       info = current; break;
     }

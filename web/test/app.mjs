@@ -228,3 +228,8 @@ test('USB flash of a LEQI image outlasts the slowest board-side transfer', async
   assert.ok((await usbTimeouts('LEQI')).flash > 512 * 2100);
   assert.equal((await usbTimeouts('Brightway')).flash, 600000);
 });
+
+test('USB check connection outlasts both silent Brightway retry loops', async () => {
+  // bwflash retries the UID and the version 200 times with a 100 ms window each.
+  assert.ok((await usbTimeouts('Brightway')).info > 2 * 200 * 100);
+});
