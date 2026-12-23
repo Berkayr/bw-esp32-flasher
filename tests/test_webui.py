@@ -825,3 +825,13 @@ def test_radio_restart_failure_keeps_the_flash_outcome(ui, monkeypatch, fails):
     else:
         result = ui.jobs.flash('Brightway')
         assert 'update completed' in result and 'AP restart failed' in result
+
+
+def test_leftover_temp_from_an_unstarted_job_does_not_block_the_next_upload(ui, monkeypatch):
+    Path(webui.TEMP_PATH).write_bytes(b'left over')
+    # Space runs out for as long as the leftover file exists.
+    monkeypatch.setattr(webui.os, 'statvfs',
+                        lambda path: (4096, 4096, 0, 0, 0 if Path(webui.TEMP_PATH).exists() else 1000))
+    data = b'x' * 4096
+    asyncio.run(webui.stream_upload(Reader(data), len(data)))
+    assert Path(webui.TEMP_PATH).read_bytes() == data

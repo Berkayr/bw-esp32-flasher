@@ -11,6 +11,7 @@ Changes follow [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - The computer page no longer waits forever when a USB serial write stalls; it reports the stall and lets you disconnect.
 - The computer page waits long enough for a LEQI update from a silent controller to finish. Before, it gave up after 10 minutes while the board was still sending.
 - A failure while restarting Wi-Fi after a phone flash no longer replaces the flash result or the flash error.
+- A phone upload is no longer refused for lack of space because of a temporary file left by an earlier upload.
 
 ### Changed
 

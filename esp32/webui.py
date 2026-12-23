@@ -139,10 +139,11 @@ async def read_body(reader, length):
 async def stream_upload(reader, length):
     if not 4096 <= length <= MAX_UPLOAD:
         raise HTTPError(413, 'Select a complete raw .bin (4 KiB to 512 KiB)')
+    # A leftover from a job that never started must not count against free space.
+    remove_temp()
     fs = os.statvfs('.')
     if fs[0] * fs[4] < length + 8192:
         raise HTTPError(507, 'Not enough free filesystem space; remove unused files via USB')
-    remove_temp()
     try:
         with open(TEMP_PATH, 'wb') as target:
             left = length
