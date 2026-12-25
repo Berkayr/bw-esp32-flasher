@@ -21,6 +21,7 @@
 <section><h2>Data</h2><p id="dataSupport">Verified on Xiaomi 5 / Brightway ESC 0015 only.</p>
 <button id="refresh" type="button">Refresh data and device information</button>
 <label><input id="autoRefresh" type="checkbox">Auto-refresh live data every 2 seconds while idle</label>
+<p id="refreshPaused" class="warn" hidden>Auto-refresh is paused so the last result stays on screen. Press Refresh data and device information to resume.</p>
 <div id="dataFields"><div id="batteryGauge" aria-live="polite">— %</div><meter id="batteryMeter" min="0" max="100" value="0" aria-label="Battery percent" hidden></meter>
 <pre id="liveData">No readings yet.</pre><pre id="deviceData"></pre>
 <label><input id="showSerials" type="checkbox">Show private serial numbers</label><pre id="serials" hidden></pre></div></section>
@@ -43,6 +44,9 @@
 <button id="probe" type="button">Probe these wires</button>
 <p>Data/status frames → ESC TX → ESP32 RX. Held high → possible ESC RX, but could be a supply: verify first. Held low → possible ground or driven-low line. Floating → RX or keep-alive; if the scooter switches off, investigate keep-alive. Activity without Brightway frames is inconclusive, especially for LEQI.</p>
 <p>After probing, restore the normal wiring above and run Check connection again. Keep-alive is restored high when the probe ends.</p></section>
+<button id="copyReport" type="button">Copy diagnostic report</button>
+<p id="reportStatus" role="status"></p>
+<textarea id="reportText" aria-label="Diagnostic report" rows="8" style="width:100%;font:inherit" readonly hidden></textarea>
 </main>
 <footer><p>Based on bw-flasher by ScooterTeam · CC BY-NC-SA 4.0 · Unofficial, use at your own risk</p><p>Modified: ported to MicroPython by Berkayr, 2026.</p></footer>
 <script>
@@ -50,7 +54,7 @@
 const el=id=>document.getElementById(id);
 const STATUS_TIMEOUT=10000, REVIEW_TIMEOUT=30000, UPLOAD_REPLY_TIMEOUT=195000;
 let state=null, token='', online=false, localBusy=false, confirmation=null, reviewing=null;
-let requestError='', statusVersion=0, selectedUpload=null;
+let requestError='', requestPath='', statusVersion=0, selectedUpload=null;
 function ready(){return online&&state&&!state.busy&&!localBusy&&!reviewing;}
 function clearConfirmation(){confirmation=null;el('confirmBox').hidden=true;el('agree').checked=false;el('batteryOverride').checked=false;el('flash').disabled=true;}
 function imageMatchesSelection(){return !selectedUpload||(!!selectedUpload.id&&selectedUpload.id===state?.image?.id);}
@@ -60,7 +64,11 @@ function renderImage(){
   image?(name?name+' · ':'')+image.family+' · '+image.size+' bytes · Model ID: '+(image.model_id||'not available')+'. An ID does not prove compatibility.':
   'No validated image. Upload a raw .bin (4 KiB to 512 KiB).';
 }
+function unreadResult(){
+ return requestError?requestPath!=='data':state?.job!=='data'&&!!(state?.error||['flash','probe'].includes(state?.job));
+}
 function controls(){
+ el('refreshPaused').hidden=!el('autoRefresh').checked||!ready()||!unreadResult();
  ['check','upload','probe','family','file','pins','refresh','light'].forEach(id=>el(id).disabled=!ready());
  el('light').disabled=!ready()||el('family').value!=='Brightway';
  el('lightOff').disabled=!(online&&state&&state.busy&&state.job==='light');
@@ -94,8 +102,8 @@ function render(s){
  if(confirmation&&(s.busy||s.confirmation!==confirmation))clearConfirmation();
  renderData();controls();
 }
-function setRequestError(message){
- requestError=message;el('error').textContent=message;
+function setRequestError(message,path=''){
+ requestError=message;requestPath=path;el('error').textContent=message;
 }
 async function status(signal){
  const reply=await fetch('/api/status',{cache:'no-store',signal});
@@ -136,7 +144,7 @@ async function send(path,data,raw=false){
   return reply;
  }catch(e){
   setRequestError(path==='flash'&&!e.rejected?'Flash reply could not be confirmed. Check board status before reviewing again.':
-   controller.signal.aborted?'Board reply timed out. Check board status before retrying.':e.message);
+   controller.signal.aborted?'Board reply timed out. Check board status before retrying.':e.message,path);
  }finally{clearTimeout(timer);localBusy=false;controls();}
 }
 el('check').onclick=()=>send('info',{family:el('family').value});
@@ -206,8 +214,28 @@ el('probe').onclick=()=>{const parts=el('pins').value.split(',').map(v=>v.trim()
 el('refresh').onclick=()=>send('data',{family:el('family').value,full:true});
 el('light').onclick=()=>send('light',{family:el('family').value});
 el('lightOff').onclick=()=>send('light_off',{});
-el('showSerials').onchange=renderData;
+el('copyReport').onclick=async()=>{
+ const output=el('reportText'), message=el('reportStatus'), button=el('copyReport');
+ output.hidden=true;message.textContent='Reading diagnostic report…';button.disabled=true;
+ const controller=new AbortController();
+ const timer=setTimeout(()=>controller.abort(),STATUS_TIMEOUT);
+ try{
+  const reply=await fetch('/api/report',{cache:'no-store',signal:controller.signal});
+  if(!reply.ok)throw Error('Report unavailable');
+  const {report}=await reply.json();
+  output.value=report;
+  try{
+   await navigator.clipboard.writeText(report);
+   message.textContent='Diagnostic report copied.';
+  }catch(e){
+   output.hidden=false;output.focus();output.select();
+   message.textContent='Select and copy the diagnostic report below.';
+  }
+ }catch(e){message.textContent='Could not read the diagnostic report. Rejoin the board’s Wi-Fi and try again.';}
+ finally{clearTimeout(timer);button.disabled=false;}
+};
+el('showSerials').onchange=renderData;el('autoRefresh').onchange=controls;
 el('family').onchange=()=>{clearConfirmation();el('showSerials').checked=false;renderData();controls();};
-setInterval(()=>{if(el('autoRefresh').checked&&ready()&&!confirmation&&el('family').value==='Brightway')send('data',{family:'Brightway'});},2000);
+setInterval(()=>{if(el('autoRefresh').checked&&ready()&&!confirmation&&!unreadResult()&&el('family').value==='Brightway')send('data',{family:'Brightway'});},2000);
 controls();poll();
 </script></html>

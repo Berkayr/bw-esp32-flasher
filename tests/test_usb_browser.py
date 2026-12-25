@@ -5,6 +5,8 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+import threading
+import time
 import types
 
 import pytest
@@ -41,7 +43,8 @@ def device(tmp_path, monkeypatch):
     wlan.IF_AP = 1
     monkeypatch.setitem(sys.modules, 'network', types.SimpleNamespace(WLAN=wlan))
     monkeypatch.setitem(sys.modules, 'time', types.SimpleNamespace(sleep_ms=lambda ms: None))
-    bw = types.SimpleNamespace(Firmware=lambda path: types.SimpleNamespace(model_id='FAKE'), KEEP_PIN=17)
+    bw = types.SimpleNamespace(Firmware=lambda path: types.SimpleNamespace(model_id='FAKE'),
+                               TX_PIN=5, RX_PIN=16, KEEP_PIN=17)
     monkeypatch.setitem(sys.modules, 'bwflash', bw)
     monkeypatch.setitem(sys.modules, 'leqiflash', bw)
     state = dict(family='Brightway', battery={'battery_percent': 80}, fail_read=False)
@@ -134,12 +137,55 @@ def test_probe_restores_keepalive_on_error(programs, device, monkeypatch):
     assert events[-1] == ('keep', (17, 1), {'value': 1})
 
 
+@pytest.mark.parametrize('name', ['wifi', 'info', 'data', 'light', 'battery', 'probe', 'inspect', 'normal'])
+def test_usb_refuses_while_phone_worker_uses_the_controller(programs, device, monkeypatch, name):
+    import webui
+    _, events, _ = device
+    jobs = webui.Jobs()
+    monkeypatch.setattr(webui, 'jobs', jobs, raising=False)
+    running, finish = threading.Event(), threading.Event()
+    def flash():
+        running.set()
+        finish.wait(5)
+        return 'done'
+    jobs.claim('flash')
+    jobs.start_owned(flash)
+    assert running.wait(5)
+    try:
+        # Ctrl-C from the desktop page stops the web server but not this worker.
+        with pytest.raises(OSError, match='flash.*still running'):
+            exec(programs[name], {})
+        assert events == []
+    finally:
+        finish.set()
+        deadline = time.monotonic() + 5
+        while jobs.gate.locked() and time.monotonic() < deadline:
+            time.sleep(0.01)
+    assert webui.active_job() is None
+
+
+def test_usb_is_not_blocked_by_an_upload_that_ctrl_c_interrupted(monkeypatch):
+    import webui
+    jobs = webui.Jobs()
+    monkeypatch.setattr(webui, 'jobs', jobs, raising=False)
+    jobs.claim('upload/preflight')  # the server task holding this lock is gone
+    assert webui.active_job() is None
+
+
+def test_usb_works_with_an_older_board_image(programs, device, monkeypatch, capsys):
+    monkeypatch.setitem(sys.modules, 'webui', types.SimpleNamespace(
+        wifi_credentials=lambda: {'ssid': 'bw-flasher-TEST', 'password': 'ABCDEFGHJKLMNPQR'}))
+    exec(programs['wifi'], {})
+    assert 'bw-flasher-TEST' in capsys.readouterr().out
+
+
 def test_usb_reads_wifi_credentials_without_starting_ap(programs, device, monkeypatch, capsys):
     import webui
     credentials = {'ssid': 'bw-flasher-TEST', 'password': 'ABCDEFGHJKLMNPQR'}
     monkeypatch.setattr(webui, 'wifi_credentials', lambda: credentials)
     exec(programs['wifi'], {})
-    assert json.loads(capsys.readouterr().out.strip()[3:]) == credentials
+    result = json.loads(capsys.readouterr().out.strip()[3:])
+    assert result == {**credentials, 'micropython': list(sys.implementation.version[:3]), 'pins': [5, 16, 17]}
     assert device[1] == [('radio', False)]
 
 

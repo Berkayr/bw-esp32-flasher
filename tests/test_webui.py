@@ -577,6 +577,54 @@ def test_info_rejects_unstable_replies(ui, monkeypatch):
     assert state['info'] is None and 'replies differ' in state['error']
 
 
+def test_diagnostic_report_projects_safe_fields_after_failed_flash(ui, monkeypatch):
+    import re
+
+    uid = b'FAKE-UID'
+    monkeypatch.setattr(bwflash, 'info', lambda: (uid, '0015'))
+    assert call(ui, '/api/info', {'family': 'Brightway'})[0] == 202
+    settled(ui.jobs)
+    ui.token = 'FAKE-TOKEN'
+    ui.jobs.update(data={'esc_serial': 'FAKE-SERIAL', 'scooter_serial': 'FAKE-SCOOTER',
+                         'battery_serial': 'FAKE-BATTERY', 'event': 16,
+                         'ssid': 'FAKE-SSID', 'ip': '203.0.113.1', 'password': 'FAKE-WIFI'},
+                   image={'family': 'Brightway', 'id': 'FAKE-IMAGE'}, confirmation='FAKE-CONFIRM')
+    monkeypatch.setattr(webui, 'RADIO_OFF_DELAY', 0)
+
+    def fail(_path, progress):
+        progress(12, 69)
+        raise bwflash.FlashError('verify/dfu_verify: FAKE-UID FAKE-SERIAL FAKE-WIFI FAKE-TOKEN aa112233')
+
+    monkeypatch.setattr(bwflash, 'flash', fail)
+    assert call(ui, '/api/flash', {'confirm': 'FAKE-CONFIRM', 'battery_override': True})[0] == 202
+    settled(ui.jobs)
+    status, payload = call(ui, '/api/report')
+    assert status == 200 and tuple(payload) == ('report',)
+    report = payload['report']
+    assert len(report.encode()) < 2048
+    assert not re.search(r'FAKE-\w+|203\.0\.113\.1|aa112233|' + uid.hex(), report)
+    for field in ('Last operation: flash', 'Stage: dfu_verify', 'Error: Controller verification failed.',
+                  'Packet: 12/69', 'Connection replies matched: Yes', 'ESC version: 0015',
+                  'Battery percent: 80', 'Event code: 16', 'GPIO (TX/RX/keep-alive): 5/16/17',
+                  'Battery override: Yes'):
+        assert field in report
+
+
+def test_diagnostic_report_is_read_only_with_existing_get_rules(ui):
+    ui.jobs.claim('info')
+    before = ui.jobs.snapshot()
+    reader = Reader(request('/api/report'))
+    status, payload = asyncio.run(ui.dispatch(reader))
+    assert status == 200 and 'Last operation: info' in payload['report']
+    assert ui.jobs.snapshot() == before
+    assert call(ui, '/api/report', method='POST')[0] == 405
+    reader = Reader(request('/api/report').replace(webui.IP.encode(), b'example.invalid'))
+    with pytest.raises(webui.HTTPError) as exc:
+        asyncio.run(ui.dispatch(reader))
+    assert exc.value.status == 403
+    ui.jobs.release()
+
+
 @pytest.mark.parametrize('fails', [False, True])
 def test_flash_turns_radio_off_and_back_on(ui, monkeypatch, fails):
     events = []
@@ -758,3 +806,32 @@ def test_flash_status_keeps_success_and_version_warning(ui, monkeypatch):
     state = settled(ui.jobs)
     assert 'verify OK' in state['result'] and warning in state['result']
     assert state['error'] is None
+
+
+@pytest.mark.parametrize('fails', [False, True])
+def test_radio_restart_failure_keeps_the_flash_outcome(ui, monkeypatch, fails):
+    monkeypatch.setattr(webui, 'RADIO_OFF_DELAY', 0)
+    def radio(on):
+        if on:
+            raise OSError('AP restart failed')
+    def flash(path, progress):
+        if fails:
+            raise bwflash.FlashError('transfer packet 1: CRC rejected')
+    monkeypatch.setattr(webui, 'radio', radio)
+    monkeypatch.setattr(bwflash, 'flash', flash)
+    if fails:
+        with pytest.raises(bwflash.FlashError, match='CRC rejected'):
+            ui.jobs.flash('Brightway')
+    else:
+        result = ui.jobs.flash('Brightway')
+        assert 'update completed' in result and 'AP restart failed' in result
+
+
+def test_leftover_temp_from_an_unstarted_job_does_not_block_the_next_upload(ui, monkeypatch):
+    Path(webui.TEMP_PATH).write_bytes(b'left over')
+    # Space runs out for as long as the leftover file exists.
+    monkeypatch.setattr(webui.os, 'statvfs',
+                        lambda path: (4096, 4096, 0, 0, 0 if Path(webui.TEMP_PATH).exists() else 1000))
+    data = b'x' * 4096
+    asyncio.run(webui.stream_upload(Reader(data), len(data)))
+    assert Path(webui.TEMP_PATH).read_bytes() == data

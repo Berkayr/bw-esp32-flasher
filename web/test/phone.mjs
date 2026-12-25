@@ -26,19 +26,20 @@ async function flush() {
   await new Promise(resolve => setImmediate(resolve));
 }
 
-function page(handle) {
-  let now = 0, sequence = 0;
+function page(handle, navigator) {
+  let now = 0, sequence = 0, tick;
   const timers = new Map(), elements = new Map(), requests = [];
   function el(id) {
     if (!elements.has(id)) elements.set(id, {
       textContent: '', hidden: ['confirmBox', 'cancel', 'serials', 'overrideLabel'].includes(id),
       checked: false, value: id === 'family' ? 'Brightway' : '',
+      focus() {}, select() { this.selected = true; },
     });
     return elements.get(id);
   }
 
   runInNewContext(script, {
-    document: {getElementById: el}, AbortController,
+    document: {getElementById: el}, AbortController, navigator,
     fetch: (url, options) => {
       requests.push({url, options});
       return handle(url, options);
@@ -48,7 +49,7 @@ function page(handle) {
       return sequence;
     },
     clearTimeout: id => timers.delete(id),
-    setInterval: () => {},
+    setInterval: callback => { tick = callback; },
   });
 
   async function advance(ms) {
@@ -69,8 +70,29 @@ function page(handle) {
   function visibleText() {
     return [...elements.values()].filter(item => !item.hidden).map(item => item.textContent).join('\n');
   }
-  return {el, advance, visibleText, requests};
+  return {el, advance, visibleText, requests, tick: () => tick()};
 }
+
+test('phone report copies only the report endpoint text and falls back when clipboard is blocked', async () => {
+  const report = 'bw-esp32-flasher diagnostic report\nStage: dfu_verify';
+  let blocked = true, copied;
+  const {el, requests} = page(url =>
+    response(url === '/api/report' ? {report, token: 'FAKE-TOKEN'} : board),
+  {clipboard: {async writeText(value) {
+    if (blocked) throw Error('Clipboard requires a secure context');
+    copied = value;
+  }}});
+  await el('copyReport').onclick();
+  assert.equal(el('reportText').value, report);
+  assert.equal(el('reportText').hidden, false);
+  assert.equal(el('reportText').selected, true);
+  assert.match(el('reportStatus').textContent, /Select and copy/);
+  blocked = false;
+  await el('copyReport').onclick();
+  assert.equal(copied, report);
+  assert.equal(el('reportText').hidden, true);
+  assert.ok(requests.filter(({url}) => url === '/api/report').every(({options}) => !options.method && !options.headers));
+});
 
 test('successful status polls stay on one 1.2 second chain', async () => {
   const ui = page(async () => response(board));
@@ -279,4 +301,39 @@ test('review stays disabled after switching to a family that has not been checke
   assert.equal(ui.el('review').disabled, true);
   await ui.advance(1200);
   assert.equal(ui.el('review').disabled, true);
+});
+
+test('auto-refresh keeps results and errors of other operations on screen', async () => {
+  for (const [last, refreshes] of [
+    [{job: 'flash', result: 'Brightway: verify OK; firmware update completed.'}, false],
+    [{job: 'flash', error: 'verify/dfu_verify: no reply', result: 'Failed; read the error before retrying'}, false],
+    [{job: 'probe', result: ['GPIO16: data']}, false],
+    [{job: 'light', error: 'no reply'}, false],
+    [{job: 'info', result: 'Connection checked (read-only).'}, true],
+    [{job: 'data', error: 'no reply'}, true],
+    [{job: null}, true],
+  ]) {
+    const {el, advance, requests, tick} = page(async () => response({...board, ...last}));
+    await advance(0);
+    await flush();
+    el('autoRefresh').checked = true;
+    el('autoRefresh').onchange();
+    tick();
+    await flush();
+    assert.equal(requests.some(({url}) => url === '/api/data'), refreshes, JSON.stringify(last));
+    assert.equal(el('refreshPaused').hidden, refreshes, JSON.stringify(last));
+  }
+});
+
+test('auto-refresh keeps the file size warning on screen', async () => {
+  const {el, advance, requests, tick} = page(async () => response(board));
+  await advance(0);
+  await flush();
+  el('autoRefresh').checked = true;
+  el('file').files = [];
+  await el('upload').onclick();
+  tick();
+  await flush();
+  assert.match(el('error').textContent, /4 KiB/);
+  assert.equal(requests.some(({url}) => url === '/api/data'), false);
 });
