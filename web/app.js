@@ -8,7 +8,7 @@ const supported = !demo && window.isSecureContext && 'serial' in navigator &&
   !(navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 let repl = null, busy = false, lightOn = false, info = null, image = null, data = {}, reviewing = false, installerReady = false;
 let board = {}, operation = '-', error = '', packet = {done: 0, total: 0}, override = false;
-let repliesMatch = null, reportFamily;
+let repliesMatch = null, reportFamily, transfer = '';
 const family = () => el('family').value;
 const ready = () => !!repl?.raw && !repl.fault && !busy;
 function clearReview() {
@@ -59,6 +59,7 @@ async function job(name, label, action) {
   catch (e) { error = el('error').textContent = e.message; }
   finally {
     busy = false;
+    if (transfer) el('packets').textContent = transfer;
     el('status').textContent = demo ? (repl ? 'Simulated ESP32 connected' : 'Simulated ESP32 disconnected') :
       repl?.fault ? 'USB connection lost or timed out. Keep power on; read the error before reconnecting.' :
       repl ? 'USB connected · Wi-Fi off · ready' : 'USB disconnected';
@@ -69,15 +70,23 @@ const execute = async (code, options) => resultFrom(await repl.exec(code, option
 function progress(done, total, text) {
   el('progress').max = total;
   el('progress').value = done;
-  el('packets').textContent = `${text} ${done}/${total}` +
+  transfer = `${text} ${done}/${total}`;
+  el('packets').textContent = transfer +
     (done === total ? (demo ? ' · simulation' : ' · finalizing, keep power on') : '');
+}
+function clearTransfer() {
+  transfer = el('result').textContent = '';
+  el('progress').max = 1;
+  el('progress').value = 0;
+  el('packets').textContent = 'No transfer running.';
 }
 el('connect').onclick = () => job('connect', 'Connecting to ESP32', async () => {
   const connection = demo ? new FakeRepl(family) : new RawRepl(await navigator.serial.requestPort());
   await connection.open();
   repl = connection;
   board = {}; override = false; repliesMatch = null;
-  info = image = null; data = {}; clearReview(); renderData();
+  el('showSerials').checked = false;
+  info = image = null; data = {}; clearReview(); clearTransfer(); renderData();
   el('device').textContent = 'No controller read yet.';
   el('image').textContent = 'No validated image.';
   // No ESC access until the radio is off, including after every reconnect.
@@ -95,11 +104,14 @@ el('disconnect').onclick = () => job('disconnect', demo ? 'Disconnecting simulat
   }
 });
 el('check').onclick = () => job('info', 'Checking controller', async () => {
-  info = null; repliesMatch = null; clearReview();
+  info = null; repliesMatch = null; clearReview(); renderData();
   el('device').textContent = 'Reading controller…';
   const code = infoCode(family());
   // A silent Brightway line takes over 20 s to report its wiring error; allow for both retry loops.
-  const read = () => execute(code, {timeout: 60000});
+  const read = () => execute(code, {timeout: 60000}).catch(e => {
+    el('device').textContent = 'Controller read failed.';
+    throw e;
+  });
   let previous = await read();
   for (let attempt = 0; attempt < 3; attempt++) {
     const current = await read();
@@ -138,7 +150,7 @@ el('family').onchange = () => {
 };
 el('file').onchange = () => { image = null; clearReview(); el('image').textContent = 'Upload and inspect the selected file.'; controls(); };
 const upload = (sample = false) => job('upload/preflight', 'Uploading firmware', async () => {
-  image = null; clearReview(); el('image').textContent = 'No validated image.';
+  image = null; clearReview(); clearTransfer(); el('image').textContent = 'No validated image.';
   const file = sample ? {name: 'demo.bin', size: 8192} : el('file').files[0];
   if (!file || !file.name.toLowerCase().endsWith('.bin') || file.size < 4096 || file.size > 524288)
     throw Error('Choose a raw .bin between 4 KiB and 512 KiB');
@@ -187,7 +199,7 @@ el('flash').onclick = () => {
   });
 };
 el('probe').onclick = () => job('probe', 'Probing measured wires', async () => {
-  info = null; repliesMatch = null; clearReview(); el('device').textContent = 'Restore wiring and check connection after probing.';
+  info = null; repliesMatch = null; clearReview(); renderData(); el('device').textContent = 'Restore wiring and check connection after probing.';
   if (!el('probeSafe').checked) throw Error('Measure the wires and confirm none exceeds 3.3 V first');
   const parts = el('pins').value.split(',').map(v => v.trim());
   if (parts.some(v => !/^\d+$/.test(v))) throw Error('Enter comma-separated GPIO numbers');

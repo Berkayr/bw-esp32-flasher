@@ -233,3 +233,93 @@ test('USB check connection outlasts both silent Brightway retry loops', async ()
   // bwflash retries the UID and the version 200 times with a 100 ms window each.
   assert.ok((await usbTimeouts('Brightway')).info > 2 * 200 * 100);
 });
+
+function usbPage(replies) {
+  return page({
+    navigator: {userAgent: 'Desktop', serial: {addEventListener() {}, requestPort() {}}},
+    RawRepl: class {
+      async open() { this.raw = true; }
+      async close() { this.raw = false; this.closed = true; }
+      async writeFile(bytes, progress) { progress(bytes.length, bytes.length); }
+      async exec(code, options) {
+        if (code === device.wifiCode()) return '## {}';
+        if (code === device.infoCode('Brightway')) return replies.info();
+        if (code === device.inspectCode()) return '## {"family":"Brightway","size":4096}';
+        if (code === device.batteryCode()) return '## {"warning":null,"percent":80}';
+        if (code.includes("flasher.flash('fw.bin'")) return replies.flash(options);
+        throw Error('Unexpected command');
+      }
+    },
+  });
+}
+const controllerReply = () => '## {"family":"Brightway","uid":"FAKE-UID","version":"0015"}';
+async function flashOnce(el) {
+  await el('connect').onclick();
+  await el('check').onclick();
+  el('file').files = [{name: 'a.bin', size: 4096, arrayBuffer: async () => new ArrayBuffer(4096)}];
+  await el('upload').onclick();
+  await el('review').onclick();
+  el('agree').checked = true;
+  await el('flash').onclick();
+}
+
+test('desktop shows the finalization warning only while a flash is running', async () => {
+  for (const [outcome, field, text] of [[() => '## "Firmware update completed"', 'result', /completed/],
+    [() => { throw Error('verify/dfu_verify: rejected'); }, 'error', /rejected/]]) {
+    let during;
+    const {el} = usbPage({info: controllerReply, flash: ({onLine}) => {
+      onLine('@@ {"done":69,"total":69}');
+      during = el('packets').textContent;
+      return outcome();
+    }});
+    await flashOnce(el);
+    assert.match(during, /69\/69 · finalizing, keep power on/);
+    assert.equal(el('packets').textContent, 'Packet 69/69');
+    assert.match(el(field).textContent, text);
+  }
+});
+
+test('desktop drops the previous transfer result on a new upload and on a new connection', async () => {
+  const {el} = usbPage({info: controllerReply, flash: () => '## "Firmware update completed"'});
+  await flashOnce(el);
+  assert.match(el('result').textContent, /completed/);
+  el('file').files = [];
+  await el('upload').onclick();
+  assert.match(el('error').textContent, /Choose a raw .bin/);
+  assert.equal(el('result').textContent, '');
+
+  const second = usbPage({info: controllerReply, flash: () => '## "Firmware update completed"'});
+  await flashOnce(second.el);
+  await second.el('disconnect').onclick();
+  assert.match(second.el('result').textContent, /completed/);
+  await second.el('connect').onclick();
+  assert.equal(second.el('result').textContent, '');
+  assert.equal(second.el('packets').textContent, 'No transfer running.');
+  assert.equal(second.el('progress').value, 0);
+});
+
+test('desktop drops the old controller identity when a connection check fails', async () => {
+  let info = controllerReply;
+  const {el} = usbPage({info: () => info()});
+  await el('connect').onclick();
+  await el('check').onclick();
+  el('showSerials').checked = true;
+  el('showSerials').onchange();
+  assert.match(el('serials').textContent, /FAKE-UID/);
+  info = () => { throw Error('connect/UID: no reply; check wiring'); };
+  await el('check').onclick();
+  assert.match(el('error').textContent, /check wiring/);
+  assert.equal(el('device').textContent, 'Controller read failed.');
+  assert.doesNotMatch(el('serials').textContent, /FAKE-UID/);
+});
+
+test('desktop hides private identifiers again after a new connection', async () => {
+  const {el} = usbPage({info: controllerReply});
+  await el('connect').onclick();
+  el('showSerials').checked = true;
+  await el('disconnect').onclick();
+  await el('connect').onclick();
+  await el('check').onclick();
+  assert.equal(el('serials').hidden, true);
+  assert.equal(el('serials').textContent, '');
+});

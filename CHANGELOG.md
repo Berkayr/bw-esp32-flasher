@@ -13,6 +13,8 @@ Changes follow [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - A failure while restarting Wi-Fi after a phone flash no longer replaces the flash result or the flash error.
 - A phone upload is no longer refused for lack of space because of a temporary file left by an earlier upload.
 - **Check connection** on the computer page waits for the controller read to finish, so a silent line reports the wiring error instead of a USB timeout.
+- The computer page stops showing "finalizing, keep power on" once a flash has ended, and clears the previous result when you upload another file or connect again.
+- A failed connection check or a wire probe on the computer page no longer leaves the previous controller UID on screen, and a new connection hides private serial numbers again.
 
 ### Changed
 
